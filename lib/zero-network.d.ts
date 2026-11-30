@@ -7,6 +7,8 @@ export const ZERO_CHAIN: {
 
 export const RPC_BUSY_RETRY: string;
 export const RPC_BUSY_LATER: string;
+export const WALLET_RDNS_KEY: string;
+export const NO_WALLET: string;
 
 export function isRpcBusyError(error: unknown): boolean;
 export function walletMessage(error: unknown): string;
@@ -20,11 +22,22 @@ export interface RpcRetry {
 export function withRpcRetry<T>(fn: (attempt: number) => Promise<T>, retry?: RpcRetry): Promise<T>;
 export interface EthereumProvider {
   request: (args: { method: string; params?: unknown[] }) => Promise<unknown>;
-  isMetaMask?: boolean;
   on?: (event: string, handler: (...args: unknown[]) => void) => void;
   removeListener?: (event: string, handler: (...args: unknown[]) => void) => void;
 }
 
+export interface AnnouncedWallet {
+  name: string;
+  icon: string;
+  rdns: string;
+  provider: EthereumProvider;
+}
+
+export function rememberedWalletRdns(): string | null;
+export function clearChosenWallet(): void;
+export function chooseWallet(wallet: AnnouncedWallet): EthereumProvider | null;
+export function discoverWallets(timeoutMs?: number): Promise<AnnouncedWallet[]>;
+export function availableWallet(wallets: AnnouncedWallet[]): AnnouncedWallet | null;
 export function discoverEthereum(timeoutMs?: number): Promise<EthereumProvider | null>;
 export function addZeroChain(provider: {
   request: (args: { method: string; params?: unknown[] }) => Promise<unknown>;

@@ -1,9 +1,10 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AddZeroButton } from "@/components/add-zero-button";
 import { Logo } from "@/components/logo";
 import { Button } from "@/components/ui/button";
+import { WalletPicker } from "@/components/wallet-picker";
 import type { ExplorerPayload, FeedRow } from "@/lib/types";
 import {
   buildMintTransaction,
@@ -13,13 +14,20 @@ import {
   ZINS,
 } from "@/lib/protocol.mjs";
 import {
+  availableWallet,
   buildWalletMintTx,
-  discoverEthereum,
+  chooseWallet,
+  clearChosenWallet,
+  discoverWallets,
   ensureZero,
+  NO_WALLET,
+  rememberedWalletRdns,
   RPC_BUSY_RETRY,
   sendMintTransaction,
   walletMessage,
   withRpcRetry,
+  type AnnouncedWallet,
+  type EthereumProvider,
 } from "@/lib/zero-network.mjs";
 import { shortAddr, txUrl } from "@/lib/utils";
 
@@ -49,12 +57,6 @@ interface LookupBody extends ExplorerPayload {
   } | null;
 }
 
-interface EthereumProvider {
-  request: (args: { method: string; params?: unknown[] }) => Promise<unknown>;
-  on?: (event: string, handler: (...args: unknown[]) => void) => void;
-  removeListener?: (event: string, handler: (...args: unknown[]) => void) => void;
-}
-
 interface TxState {
   hash: string;
   state: "submitted" | "confirmed" | "reverted" | "pending";
@@ -73,7 +75,10 @@ export function MintPanel() {
   const [explorer, setExplorer] = useState<ExplorerPayload | null>(null);
   const [account, setAccount] = useState<string | null>(null);
   const [chainId, setChainId] = useState<string | null>(null);
+  const [provider, setProvider] = useState<EthereumProvider | null>(null);
+  const [choices, setChoices] = useState<AnnouncedWallet[] | null>(null);
   const [busy, setBusy] = useState(false);
+  const session = useRef(0);
   const [note, setNote] = useState<string | null>(null);
   const [tx, setTx] = useState<TxState | null>(null);
   const [balance, setBalance] = useState<string | null>(null);
@@ -137,23 +142,51 @@ export function MintPanel() {
   }, []);
 
   useEffect(() => {
-    let stop = false;
-    let provider: EthereumProvider | null = null;
+    if (!provider?.on) return;
     const onAccounts = (accounts: unknown) => {
       const next = Array.isArray(accounts) ? String(accounts[0] || "") : "";
       setAccount(next || null);
     };
     const onChain = (next: unknown) => setChainId(String(next).toLowerCase());
-    discoverEthereum().then((found) => {
-      if (stop || !found?.on) return;
-      provider = found;
-      found.on("accountsChanged", onAccounts);
-      found.on("chainChanged", onChain);
-    });
+    provider.on("accountsChanged", onAccounts);
+    provider.on("chainChanged", onChain);
+    return () => {
+      provider.removeListener?.("accountsChanged", onAccounts);
+      provider.removeListener?.("chainChanged", onChain);
+    };
+  }, [provider]);
+
+  useEffect(() => {
+    let stop = false;
+    const gen = session.current;
+    (async () => {
+      const wallets = await discoverWallets();
+      if (stop || gen !== session.current) return;
+      const remembered = rememberedWalletRdns();
+      const match = remembered ? wallets.find((wallet) => wallet.rdns === remembered) : undefined;
+      if (match) {
+        const current = chooseWallet(match);
+        if (stop || gen !== session.current || !current) return;
+        setProvider(current);
+        try {
+          const accounts = (await current.request({ method: "eth_accounts" })) as unknown;
+          if (stop || gen !== session.current) return;
+          const list = Array.isArray(accounts) ? accounts : [];
+          const next = list[0] ? String(list[0]) : "";
+          if (!next) return;
+          setAccount(next);
+          const id = await current.request({ method: "eth_chainId" });
+          if (stop || gen !== session.current || id == null) return;
+          setChainId(String(id).toLowerCase());
+        } catch {
+          // Locked or not permitted yet. Connect will prompt.
+        }
+        return;
+      }
+      if (wallets.length === 1) setProvider(wallets[0].provider);
+    })();
     return () => {
       stop = true;
-      provider?.removeListener?.("accountsChanged", onAccounts);
-      provider?.removeListener?.("chainChanged", onChain);
     };
   }, []);
 
@@ -196,32 +229,58 @@ export function MintPanel() {
   const shownBalance = accountReady ? balance : null;
   const shownMints = accountReady ? mintCount : null;
 
-  async function connect() {
-    const provider = await discoverEthereum();
-    if (!provider) {
-      setNote("No wallet installed. Install MetaMask, then try again.");
+  async function openWallet(wallet: AnnouncedWallet) {
+    const gen = session.current;
+    setChoices(null);
+    const current = chooseWallet(wallet);
+    if (!current) {
+      setNote(NO_WALLET);
       return;
     }
+    setProvider(current);
     setNote(null);
     try {
-      const accounts = (await provider.request({ method: "eth_requestAccounts" })) as string[];
-      setAccount(accounts[0] ? String(accounts[0]) : null);
-      const id = await ensureZero(provider);
+      const accounts = (await current.request({ method: "eth_requestAccounts" })) as string[];
+      if (gen !== session.current) return;
+      setAccount(accounts?.[0] ? String(accounts[0]) : null);
+      const id = await ensureZero(current);
+      if (gen !== session.current) return;
       setChainId(id);
     } catch (error) {
+      if (gen !== session.current) return;
       console.error("zins connect failed", error);
       setNote(walletMessage(error));
     }
   }
 
+  async function connect() {
+    const wallets = await discoverWallets();
+    const chosen = availableWallet(wallets);
+    if (chosen) {
+      await openWallet(chosen);
+      return;
+    }
+    if (wallets.length > 1) {
+      setNote(null);
+      setChoices(wallets);
+      return;
+    }
+    setChoices(null);
+    setNote(NO_WALLET);
+  }
+
   async function disconnect() {
-    const provider = await discoverEthereum();
+    const current = provider;
+    session.current += 1;
+    clearChosenWallet();
+    setProvider(null);
+    setChoices(null);
     setAccount(null);
     setBalance(null);
     setMintCount(null);
     setBalanceFor(null);
     try {
-      await provider?.request({
+      await current?.request({
         method: "wallet_revokePermissions",
         params: [{ eth_accounts: {} }],
       });
@@ -230,15 +289,13 @@ export function MintPanel() {
     }
   }
 
-  async function watch(hash: string) {
-    const provider = await discoverEthereum();
+  async function watch(hash: string, current: EthereumProvider) {
     setTx({ hash, state: "submitted" });
-    if (!provider) return;
     for (let attempt = 0; attempt < 45; attempt++) {
       await new Promise((resolve) => setTimeout(resolve, 2000));
       let receipt: { status?: string } | null = null;
       try {
-        receipt = (await provider.request({
+        receipt = (await current.request({
           method: "eth_getTransactionReceipt",
           params: [hash],
         })) as { status?: string } | null;
@@ -265,9 +322,9 @@ export function MintPanel() {
   }
 
   async function mint() {
-    const provider = await discoverEthereum();
-    if (!provider) {
-      setNote("No wallet installed. Install MetaMask, then try again.");
+    const current = provider;
+    if (!current) {
+      setNote(NO_WALLET);
       return;
     }
     if (!status?.treasury) return;
@@ -275,13 +332,13 @@ export function MintPanel() {
     setNote(null);
     const retry = { onRetry: () => setNote(RPC_BUSY_RETRY) };
     try {
-      await ensureZero(provider, retry);
+      await ensureZero(current, retry);
       const id = String(
-        await withRpcRetry(() => provider.request({ method: "eth_chainId" }), retry),
+        await withRpcRetry(() => current.request({ method: "eth_chainId" }), retry),
       ).toLowerCase();
       setChainId(id);
       const accounts = (await withRpcRetry(
-        () => provider.request({ method: "eth_requestAccounts" }),
+        () => current.request({ method: "eth_requestAccounts" }),
         retry,
       )) as string[];
       const from = accounts[0] ? String(accounts[0]) : "";
@@ -294,7 +351,7 @@ export function MintPanel() {
         mintPriceWei: status.mintPriceWei,
       });
       const txParams = await buildWalletMintTx({
-        provider,
+        provider: current,
         from,
         to: built.to,
         valueWei: built.value,
@@ -302,9 +359,9 @@ export function MintPanel() {
         ...retry,
       });
       console.info("zins mint tx", txParams);
-      const hash = await sendMintTransaction({ provider, tx: txParams, ...retry });
+      const hash = await sendMintTransaction({ provider: current, tx: txParams, ...retry });
       setNote(null);
-      await watch(hash);
+      await watch(hash, current);
     } catch (error) {
       console.error("zins mint failed", error);
       setNote(walletMessage(error));
@@ -351,13 +408,16 @@ export function MintPanel() {
               </>
             ) : (
               <>
-                <Button type="button" onClick={connect} disabled={busy}>
+                <Button type="button" onClick={() => void connect()} disabled={busy}>
                   Connect wallet
                 </Button>
                 <AddZeroButton />
               </>
             )}
           </div>
+          {choices && !account ? (
+            <WalletPicker wallets={choices} onChoose={(wallet) => void openWallet(wallet)} />
+          ) : null}
           {account && onZero ? <p className="mt-3 text-sm text-white/40">Wallet is on Zero · {CHAIN_ID}</p> : null}
           {status?.message ? <p className="mt-4 max-w-xl text-sm text-white/50">{status.message}</p> : null}
           {note ? <p className="mt-3 max-w-xl text-sm text-white/70">{note}</p> : null}
