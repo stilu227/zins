@@ -1,14 +1,16 @@
 import { connection } from "next/server";
 import type { NextRequest } from "next/server";
 import { loadConfig } from "@/lib/config.mjs";
+import { indexKeepaliveAuthorized } from "@/lib/index-auth.mjs";
 import { scanToHead } from "@/lib/indexer.mjs";
 
 export const maxDuration = 30;
 
 function authorized(request: NextRequest) {
-  const secret = String(process.env.CRON_SECRET || "").trim();
-  if (!secret) return true;
-  return request.headers.get("authorization") === `Bearer ${secret}`;
+  return indexKeepaliveAuthorized({
+    authorization: request.headers.get("authorization") || "",
+    key: request.nextUrl.searchParams.get("key") || request.headers.get("x-index-key") || "",
+  });
 }
 
 async function run(request: NextRequest) {

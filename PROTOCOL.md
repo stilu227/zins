@@ -86,3 +86,7 @@ The scanner in this repo debits outbound sends it can see on Zero. It applies an
 ## Indexer order
 
 Sort by block number, then transaction index. The first valid deploy wins. Mints that arrive after `max` is reached are invalid. A balance is the sum of valid mints, transfers, outbound lzsend debits, and verified inbound credits for that address.
+
+A checkpoint row stays after it has been verified. A later `eth_getTransactionByHash` that returns null, because the public RPC pruned the block, does not remove it.
+
+The scanner prefers a receipt. When the receipt is gone but the transaction is still in a canonical block body, a value transfer to the treasury EOA is accepted if `gas` is at least the intrinsic gas: 21000 plus the calldata cost (4 per zero byte, 16 per other byte). A block will not include a transaction under that floor. An EOA runs no code, so the transfer cannot run out of gas once the floor is met. Any other missing receipt still stops that block.

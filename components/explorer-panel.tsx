@@ -82,8 +82,7 @@ export function ExplorerPanel() {
         if (stop) return;
         setPayload(body);
         setFailed(false);
-        const wait =
-          body.mode === "live" && body.indexing && !body.indexing.done ? 5000 : body.message ? 30000 : 0;
+        const wait = body.mode === "live" ? (body.indexing && !body.indexing.done ? 4000 : 10000) : body.message ? 8000 : 0;
         if (wait) timer = window.setTimeout(tick, wait);
       } catch {
         if (stop) return;
@@ -177,20 +176,33 @@ export function ExplorerPanel() {
       {payload.detail ? (
         <p className={`${payload.message ? "mt-2" : "mt-4"} max-w-xl text-sm leading-6 text-white/50`}>{payload.detail}</p>
       ) : null}
-      {payload.indexing && !payload.indexing.done && payload.indexing.head != null ? (
-        <p className="mt-4 text-sm text-white/50">
-          Indexed through block {payload.indexing.scannedThrough ?? payload.indexing.startBlock} of {payload.indexing.head}
-        </p>
+      {payload.indexing && !payload.indexing.done ? (
+        <div className="mt-6 max-w-xl border border-white/20 px-5 py-4">
+          <p className="text-[11px] uppercase tracking-[0.18em] text-white/45">Catching up</p>
+          <p className="mt-2 text-base">The counts below are only what has been indexed so far. They are not final.</p>
+          {payload.indexing.head != null ? (
+            <p className="mt-2 text-sm leading-6 text-white/50">
+              Indexed through block {(payload.indexing.scannedThrough ?? payload.indexing.startBlock).toLocaleString("en-US")} of{" "}
+              {payload.indexing.head.toLocaleString("en-US")}.
+            </p>
+          ) : null}
+        </div>
       ) : null}
       {payload.indexing?.note ? <p className="mt-2 max-w-xl text-sm leading-6 text-white/50">{payload.indexing.note}</p> : null}
       {payload.indexing?.gapWarning ? (
-        <p className="mt-2 max-w-xl text-sm leading-6 text-white/50">{payload.indexing.gapWarning}</p>
+        <p className="mt-2 max-w-xl text-sm leading-6 text-white/50">
+          {payload.indexing.gapWarning} Totals can be missing mints from that range.
+        </p>
       ) : null}
 
       <div className="mt-12">
         <p className="text-[11px] uppercase tracking-[0.18em] text-white/40">Minted</p>
         <p className="mt-2 text-5xl font-medium tracking-[-0.045em] tabular-nums md:text-6xl">{data.minted}</p>
-        <p className="mt-3 text-sm text-white/50">of {data.maxDisplay} zins · {data.progress.toFixed(2)}%</p>
+        <p className="mt-3 text-sm text-white/50">
+          {payload.indexing && !payload.indexing.done
+            ? `indexed so far · of ${data.maxDisplay} zins`
+            : `of ${data.maxDisplay} zins · ${data.progress.toFixed(2)}%`}
+        </p>
         <div
           className="mt-5 h-[2px] w-full bg-white/15"
           role="progressbar"

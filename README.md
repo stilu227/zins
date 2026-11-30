@@ -48,7 +48,7 @@ npm run dev
 | Variable | Role |
 | --- | --- |
 | `ZERO_RPC_URL` | Optional. Leave empty and the mint stays closed. The explorer says Syncing. Set a Zero JSON-RPC to turn mint and live indexing on. Server-only. |
-| `START_BLOCK` | First block to scan. Use `31402`, the zins deploy block. The committed checkpoint covers that block through the verified mint at `31686`, and scanning resumes at `31687`. |
+| `START_BLOCK` | First block to scan. Use `31402`, the zins deploy block. The committed checkpoint covers that block through the verified mint at `31686`, plus later mints verified individually. Scanning resumes at `31687`. |
 | `ZINS_DEMO` | Dev only. Off by default. Set to `1` to serve simulated explorer history. Production must leave this unset. |
 | `EXPLORER_BASE_URL` | Optional. Transaction links are `{EXPLORER_BASE_URL}/tx/{hash}`. |
 | `TREASURY_ADDRESS` | Account that must receive a valid mint. Default `0x51cBfeFf1290026425d001EFB339e0aC95F949e2`. Must be EIP-55 checksummed. The zero address is rejected. |
@@ -57,7 +57,8 @@ npm run dev
 | `INDEX_BATCH` | Blocks pulled per explorer request. Default `24`. |
 | `KV_REST_API_URL` | Upstash Redis REST URL from the Vercel “Upstash for Redis” integration. `UPSTASH_REDIS_REST_URL` is accepted when the KV name is unset. |
 | `KV_REST_API_TOKEN` | Token for that database. `UPSTASH_REDIS_REST_TOKEN` is the alternate name. |
-| `CRON_SECRET` | If set, `GET` or `POST /api/index` requires `Authorization: Bearer <CRON_SECRET>`. Vercel sends this on scheduled runs. |
+| `CRON_SECRET` | If set, Vercel’s schedule must send `Authorization: Bearer <CRON_SECRET>` to `GET` or `POST /api/index`. Explorer and address reads never require it. |
+| `INDEX_CRON_SECRET` | Optional. An external pinger may call `/api/index?key=<INDEX_CRON_SECRET>` or send header `x-index-key`. That is the keepalive when the site is idle. It does not apply to `/api/explorer` or `/api/address`. |
 
 `ZERO_RPC_URL` stays on the server. Wallets add Zero through this site's `/api/rpc` proxy, which caches reads and stops calling the upstream while it is in backoff. Do not put a secret in the URL.
 
@@ -67,7 +68,9 @@ Copy `.env.example` to `.env.local` for `next dev`. The indexer reads the variab
 
 **Mint.** The home page is the mint. Connect an injected EIP-1193 wallet, add or switch to chain 33002, and send `Mint 1,000 zins`. The button builds the calldata with `buildMintTransaction` in `lib/protocol.mjs`. Until `ZERO_RPC_URL` is set, the page shows `Mint opens when Zero's public RPC goes live` and does not submit a mint. If the endpoint is busy, rate limited, or not chain id 33002, the page shows `Zero RPC is busy / not live yet` and the button stays off. Minted, holders, mints remaining, and the live mint list come from the indexer. They say **Syncing** until real rows exist. Sample balances are never shown.
 
-**Explorer.** Progress against 21,000,000, holder count, mint count, a holder table, a recent inscription feed (valid and invalid), and an address lookup. Live mode resumes from the saved cursor, or from the checkpoint at block 31686 when Redis is empty, and applies `lib/protocol.mjs`. A pruned or “historical routing busy” response skips ahead to the first retained block after the checkpoint and records a gap on the status. The page keeps polling until it catches the head. `/api/index` advances the same cursor on a schedule.
+**Explorer.** Progress against 21,000,000, holder count, mint count, a holder table, a recent inscription feed (valid and invalid), and an address lookup. Live mode resumes from the saved cursor, or from the checkpoint at block 31686 when Redis is empty, and applies `lib/protocol.mjs`. Each explorer or address read keeps scanning, under a Redis lock, until it reaches the head or its time budget runs out. A pruned or “historical routing busy” response skips ahead to the first retained block and records a gap. A busy `-32603` is retried and does not skip a block. While the cursor is behind the head, the page says **Catching up** and treats the counts as partial. It keeps polling after it catches up so new blocks are read before the public RPC prunes them. `/api/index` advances the same cursor on a schedule.
+
+A mint sent from this site posts its transaction hash to `/api/tx` after the wallet returns a receipt. The server reads that hash with `eth_getTransactionByHash` and `eth_getTransactionReceipt` and keeps the mint when the rules pass. That still has to happen while the public RPC remembers the transaction: once a block is pruned, both calls return null. The send itself is not repeated after a hash comes back.
 
 Outbound `lzsend` is an EndpointV2 `send` whose message bytes are an LZ-20 inscription. The indexer debits the sender. A destination credit waits for DVN verification. This MVP does not scan other chains for inbound messages. The demo set includes one verified inbound credit.
 
@@ -80,7 +83,7 @@ The app is a Next.js project. `vercel.json` selects the Next.js framework and te
 3. In the Vercel project, open **Storage → Create → Upstash for Redis** (Marketplace). Connect the database to this project so Production receives `KV_REST_API_URL` and `KV_REST_API_TOKEN`. Optionally set `CRON_SECRET` to a long random string; scheduled calls to `/api/index` then must send `Authorization: Bearer <CRON_SECRET>`.
 4. Deploy, then redeploy once after the Redis variables exist so the new deployment can read them. A healthy chain id `0x80ea` enables mint. The explorer starts from `lib/checkpoint.json` (deploy `0xf711d638…` at block 31402 and mint `0x2eb5dc17…` at block 31686) and continues from the first block the RPC still has. Visitors' wallets use `https://<your-domain>/api/rpc`, not the upstream URL.
 
-The public Zero RPC only keeps a short window of recent blocks. `vercel.json` registers a Vercel Schedule that `GET`s `/api/index` every 15 minutes. That is the shortest interval Hobby allows (legacy Cron Jobs on Hobby are once per day and reject `*/5`; Schedules on Hobby allow every 15 minutes). On Pro, the same entry can be `* * * * *` for every minute. Each call scans a bounded batch from the saved cursor, so the index moves even when nobody has the site open.
+The public Zero RPC only keeps about the last 256 blocks, roughly 10 minutes. `vercel.json` registers a Vercel Schedule that `GET`s `/api/index` every 15 minutes. That is the shortest interval Hobby allows. On Pro the same entry can be `* * * * *`. The committed schedule stays at every 15 minutes so a Hobby deploy keeps the job. A 15 minute cron is longer than the prune window. Open pages call the same scanner on a short poll. To cover an idle site, set `INDEX_CRON_SECRET` and point a free pinger such as [cron-job.org](https://cron-job.org) at `https://<your-domain>/api/index?key=<INDEX_CRON_SECRET>` every minute (or send that secret in the `x-index-key` header). Do not link that URL from the site. `/api/explorer` and `/api/address` stay open. Each keepalive scans until the head or its time budget, whichever comes first.
 
 Optional variables, all with defaults in the code or unused when empty:
 
