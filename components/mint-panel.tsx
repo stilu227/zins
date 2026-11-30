@@ -243,13 +243,21 @@ export function MintPanel() {
       const accounts = (await current.request({ method: "eth_requestAccounts" })) as string[];
       if (gen !== session.current) return;
       setAccount(accounts?.[0] ? String(accounts[0]) : null);
+    } catch (error) {
+      if (gen !== session.current) return;
+      console.error("zins connect failed", error);
+      setNote(walletMessage(error));
+      return;
+    }
+    // One switch/add per explicit Connect. A reject or failure stays quiet:
+    // the wallet stays connected and Add Zero remains in the hero.
+    try {
       const id = await ensureZero(current);
       if (gen !== session.current) return;
       setChainId(id);
     } catch (error) {
       if (gen !== session.current) return;
-      console.error("zins connect failed", error);
-      setNote(walletMessage(error));
+      console.error("zins switch to Zero failed", error);
     }
   }
 
