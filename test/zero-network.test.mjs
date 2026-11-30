@@ -5,6 +5,7 @@ import {
   ZERO_CHAIN,
   buildWalletMintTx,
   bumpGas,
+  bumpGasPrice,
   discoverEthereum,
   ensureZero,
   sendMintTransaction,
@@ -98,6 +99,9 @@ test("EIP-6963 prefers MetaMask over another injected provider", async () => {
 
 test("mint params use the selected account, hex value, and estimate plus 20 percent", async () => {
   assert.equal(bumpGas("0x5eea"), "0x" + ((BigInt("0x5eea") * 120n) / 100n).toString(16));
+  assert.equal(bumpGas("0x1000000"), "0x" + (500_000).toString(16));
+  assert.equal(bumpGasPrice("0xdb58580"), "0x" + ((BigInt("0xdb58580") * 115n) / 100n).toString(16));
+  assert.equal(bumpGasPrice("0x2540be400"), "0x2540be400");
   const calls = [];
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async (_url, init) => {
@@ -112,6 +116,7 @@ test("mint params use the selected account, hex value, and estimate plus 20 perc
     if (body.method === "eth_getBlockByNumber") {
       return json({ result: { baseFeePerGas: "0xdb58580" } });
     }
+    if (body.method === "eth_gasPrice") return json({ result: "0xdb58580" });
     throw new Error(`unexpected ${body.method}`);
   };
   try {
@@ -124,7 +129,7 @@ test("mint params use the selected account, hex value, and estimate plus 20 perc
     assert.equal(tx.from, FROM);
     assert.equal(tx.value, "0xde0b6b3a7640000");
     assert.equal(tx.gas, bumpGas("0x5eea"));
-    assert.equal("gasPrice" in tx, false);
+    assert.equal(tx.gasPrice, bumpGasPrice("0xdb58580"));
     assert.equal("chainId" in tx, false);
   } finally {
     globalThis.fetch = originalFetch;
@@ -144,7 +149,7 @@ test("mint params use the selected account, hex value, and estimate plus 20 perc
       valueWei: "1000000000000000000",
       data: DATA,
     });
-    assert.equal(legacy.gasPrice, "0xdb58580");
+    assert.equal(legacy.gasPrice, bumpGasPrice("0xdb58580"));
     assert.equal(legacy.gas, bumpGas("0x10"));
   } finally {
     globalThis.fetch = originalFetch;
@@ -174,6 +179,29 @@ test("estimateGas retries a busy RPC and then succeeds", async () => {
     });
     assert.equal(estimates, 3);
     assert.equal(tx.gas, bumpGas("0x10"));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("a failed gas estimate uses the fixed fallback and a bounded gas price", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (_url, init) => {
+    const body = JSON.parse(init.body);
+    if (body.method === "eth_estimateGas") return json({ error: { code: -32000, message: "estimate failed" } });
+    if (body.method === "eth_gasPrice") return json({ error: { code: -32000, message: "price failed" } });
+    throw new Error(`unexpected ${body.method}`);
+  };
+  try {
+    const tx = await buildWalletMintTx({
+      from: FROM,
+      to: "0x51cbfeff1290026425d001efb339e0ac95f949e2",
+      valueWei: "1000000000000000000",
+      data: DATA,
+      delays: [0, 0, 0],
+    });
+    assert.equal(tx.gas, "0x" + (100_000).toString(16));
+    assert.equal(tx.gasPrice, "0x" + (264_500_000).toString(16));
   } finally {
     globalThis.fetch = originalFetch;
   }

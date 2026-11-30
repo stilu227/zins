@@ -51,7 +51,7 @@ export function buildWalletMintTx(input: {
   value: string;
   data: string;
   gas: string;
-  gasPrice?: string;
+  gasPrice: string;
 }>;
 export function sendMintTransaction(input: {
   provider: { request: (args: { method: string; params?: unknown[] }) => Promise<unknown> };
