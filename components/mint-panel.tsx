@@ -404,9 +404,6 @@ export function MintPanel() {
           . This total is not final.
         </p>
       ) : null}
-      {!catchingUp && explorer?.indexing?.gapWarning ? (
-        <p className="mt-3 text-sm text-white/50">{explorer.indexing.gapWarning} Totals can be missing mints from that range.</p>
-      ) : null}
 
       <div className="mt-8">
         <div className="h-[3px] w-full bg-white/15" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct ?? 0} aria-label="Minted">
