@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { AddZeroButton } from "@/components/add-zero-button";
 import { Logo } from "@/components/logo";
 import { Button } from "@/components/ui/button";
 import type { ExplorerPayload, FeedRow } from "@/lib/types";
@@ -9,9 +10,9 @@ import {
   CHAIN_ID,
   CHAIN_ID_HEX,
   formatDecimal,
-  toHexQuantity,
   ZINS,
 } from "@/lib/protocol.mjs";
+import { buildWalletMintTx, discoverEthereum, ensureZero, walletMessage } from "@/lib/zero-network.mjs";
 import { shortAddr, txUrl } from "@/lib/utils";
 
 interface StatusPayload {
@@ -53,20 +54,6 @@ interface TxState {
 
 const TAGLINE =
   "The first memecoin on Zero. LZ-20 inscriptions on Zero Interop Zone (chain 33002). Fair mint. Fixed supply. No token contract.";
-
-function ethereum(): EthereumProvider | null {
-  if (typeof window === "undefined") return null;
-  const provider = (window as Window & { ethereum?: EthereumProvider }).ethereum;
-  return provider ?? null;
-}
-
-function walletMessage(error: unknown) {
-  const code = typeof error === "object" && error && "code" in error ? Number(error.code) : 0;
-  if (code === 4001) return "Signature declined.";
-  if (code === 4902) return "Zero is not in this wallet yet.";
-  if (error instanceof Error && error.message) return error.message;
-  return "The wallet could not send the transaction.";
-}
 
 function realIndex(payload: ExplorerPayload | null) {
   if (!payload || payload.demo || payload.mode !== "live" || !payload.data?.deployed) return null;
@@ -142,18 +129,23 @@ export function MintPanel() {
   }, []);
 
   useEffect(() => {
-    const provider = ethereum();
-    if (!provider?.on) return;
+    let stop = false;
+    let provider: EthereumProvider | null = null;
     const onAccounts = (accounts: unknown) => {
       const next = Array.isArray(accounts) ? String(accounts[0] || "") : "";
-      setAccount(next ? next.toLowerCase() : null);
+      setAccount(next || null);
     };
     const onChain = (next: unknown) => setChainId(String(next).toLowerCase());
-    provider.on("accountsChanged", onAccounts);
-    provider.on("chainChanged", onChain);
+    discoverEthereum().then((found) => {
+      if (stop || !found?.on) return;
+      provider = found;
+      found.on("accountsChanged", onAccounts);
+      found.on("chainChanged", onChain);
+    });
     return () => {
-      provider.removeListener?.("accountsChanged", onAccounts);
-      provider.removeListener?.("chainChanged", onChain);
+      stop = true;
+      provider?.removeListener?.("accountsChanged", onAccounts);
+      provider?.removeListener?.("chainChanged", onChain);
     };
   }, []);
 
@@ -171,8 +163,9 @@ export function MintPanel() {
           return;
         }
         const events = body.lookup.events || [];
+        const who = account.toLowerCase();
         setBalance(body.lookup.balance ?? "0");
-        setMintCount(events.filter((event) => event.op === "mint" && event.valid && event.from === account).length);
+        setMintCount(events.filter((event) => event.op === "mint" && event.valid && event.from === who).length);
       })
       .catch(() => {
         if (ignore) return;
@@ -187,9 +180,7 @@ export function MintPanel() {
 
   const onZero = chainId === CHAIN_ID_HEX;
   const mintAmountLabel = formatDecimal(status?.mintAmount || ZINS.lim);
-  const walletRpc =
-    status?.walletRpcPath && typeof window !== "undefined" ? `${window.location.origin}${status.walletRpcPath}` : "";
-  const canMint = Boolean(status?.reachable && status.chainIdOk && status.treasuryConfigured && account && onZero && !busy);
+  const canMint = Boolean(status?.reachable && status.chainIdOk && status.treasuryConfigured && account && !busy);
   const indexed = realIndex(explorer);
   const liveMints = (indexed?.feed || []).filter((row) => row.op === "mint" && row.valid);
   const accountReady = account && balanceFor === account;
@@ -197,24 +188,25 @@ export function MintPanel() {
   const shownMints = accountReady ? mintCount : null;
 
   async function connect() {
-    const provider = ethereum();
+    const provider = await discoverEthereum();
     if (!provider) {
-      setNote("No injected wallet was found. Install MetaMask, or another EIP-1193 wallet, then refresh.");
+      setNote("No wallet installed. Install MetaMask, then try again.");
       return;
     }
     setNote(null);
     try {
       const accounts = (await provider.request({ method: "eth_requestAccounts" })) as string[];
-      setAccount(accounts[0] ? accounts[0].toLowerCase() : null);
-      const id = (await provider.request({ method: "eth_chainId" })) as string;
-      setChainId(id.toLowerCase());
+      setAccount(accounts[0] ? String(accounts[0]) : null);
+      const id = await ensureZero(provider);
+      setChainId(id);
     } catch (error) {
+      console.error("zins connect failed", error);
       setNote(walletMessage(error));
     }
   }
 
   async function disconnect() {
-    const provider = ethereum();
+    const provider = await discoverEthereum();
     setAccount(null);
     setBalance(null);
     setMintCount(null);
@@ -229,47 +221,8 @@ export function MintPanel() {
     }
   }
 
-  async function switchChain() {
-    const provider = ethereum();
-    if (!provider || !walletRpc) {
-      setNote(status?.message || "Mint opens when Zero's public RPC goes live");
-      return;
-    }
-    setBusy(true);
-    setNote(null);
-    try {
-      try {
-        await provider.request({
-          method: "wallet_switchEthereumChain",
-          params: [{ chainId: CHAIN_ID_HEX }],
-        });
-      } catch (error) {
-        const code = typeof error === "object" && error && "code" in error ? Number(error.code) : 0;
-        if (code !== 4902) throw error;
-        await provider.request({
-          method: "wallet_addEthereumChain",
-          params: [
-            {
-              chainId: CHAIN_ID_HEX,
-              chainName: "Zero Interop Zone",
-              nativeCurrency: { name: "ZRO", symbol: "ZRO", decimals: 18 },
-              rpcUrls: [walletRpc],
-              blockExplorerUrls: status?.explorerBaseUrl ? [status.explorerBaseUrl] : undefined,
-            },
-          ],
-        });
-      }
-      const id = (await provider.request({ method: "eth_chainId" })) as string;
-      setChainId(id.toLowerCase());
-    } catch (error) {
-      setNote(walletMessage(error));
-    } finally {
-      setBusy(false);
-    }
-  }
-
   async function watch(hash: string) {
-    const provider = ethereum();
+    const provider = await discoverEthereum();
     setTx({ hash, state: "submitted" });
     if (!provider) return;
     for (let attempt = 0; attempt < 45; attempt++) {
@@ -287,30 +240,43 @@ export function MintPanel() {
   }
 
   async function mint() {
-    const provider = ethereum();
-    if (!provider || !account || !status?.treasury) return;
+    const provider = await discoverEthereum();
+    if (!provider) {
+      setNote("No wallet installed. Install MetaMask, then try again.");
+      return;
+    }
+    if (!status?.treasury) return;
     setBusy(true);
     setNote(null);
     try {
+      await ensureZero(provider);
+      const id = String(await provider.request({ method: "eth_chainId" })).toLowerCase();
+      setChainId(id);
+      const accounts = (await provider.request({ method: "eth_requestAccounts" })) as string[];
+      const from = accounts[0] ? String(accounts[0]) : "";
+      if (!from) throw Object.assign(new Error("The wallet did not return an account."), { code: 4100 });
+      setAccount(from);
       const built = buildMintTransaction({
         tick: ZINS.tick,
         amt: status.mintAmount,
         treasury: status.treasury,
         mintPriceWei: status.mintPriceWei,
       });
+      const txParams = await buildWalletMintTx({
+        provider,
+        from,
+        to: built.to,
+        valueWei: built.value,
+        data: built.data,
+      });
+      console.info("zins mint tx", txParams);
       const hash = (await provider.request({
         method: "eth_sendTransaction",
-        params: [
-          {
-            from: account,
-            to: built.to,
-            value: toHexQuantity(built.value),
-            data: built.data,
-          },
-        ],
+        params: [txParams],
       })) as string;
       await watch(hash);
     } catch (error) {
+      console.error("zins mint failed", error);
       setNote(walletMessage(error));
     } finally {
       setBusy(false);
@@ -343,19 +309,18 @@ export function MintPanel() {
             {account ? (
               <>
                 <p className="border border-white/20 px-4 py-2 font-mono text-sm text-white/80">{shortAddr(account)}</p>
-                {onZero ? null : (
-                  <Button type="button" variant="outline" onClick={switchChain} disabled={busy || !walletRpc}>
-                    Add Zero
-                  </Button>
-                )}
+                <AddZeroButton />
                 <Button type="button" variant="outline" onClick={disconnect}>
                   Disconnect
                 </Button>
               </>
             ) : (
-              <Button type="button" onClick={connect} disabled={busy}>
-                Connect wallet
-              </Button>
+              <>
+                <Button type="button" onClick={connect} disabled={busy}>
+                  Connect wallet
+                </Button>
+                <AddZeroButton />
+              </>
             )}
           </div>
           {account && onZero ? <p className="mt-3 text-sm text-white/40">Wallet is on Zero · {CHAIN_ID}</p> : null}
@@ -365,7 +330,8 @@ export function MintPanel() {
 
         <aside className="border border-white/15 bg-background p-6 md:p-7">
           <p className="text-center text-3xl font-medium tracking-[-0.04em]">{mintAmountLabel} zins</p>
-          <Button type="button" size="lg" className="mt-6 w-full" onClick={mint} disabled={!canMint}>
+          <AddZeroButton className="mt-6 w-full" />
+          <Button type="button" size="lg" className="mt-3 w-full" onClick={mint} disabled={!canMint}>
             Mint {mintAmountLabel} zins
           </Button>
           {account ? (
