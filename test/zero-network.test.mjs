@@ -1,13 +1,20 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  NO_WALLET,
   RPC_BUSY_LATER,
+  WALLET_RDNS_KEY,
   ZERO_CHAIN,
+  availableWallet,
   buildWalletMintTx,
   bumpGas,
   bumpGasPrice,
+  chooseWallet,
+  clearChosenWallet,
   discoverEthereum,
+  discoverWallets,
   ensureZero,
+  rememberedWalletRdns,
   sendMintTransaction,
   walletMessage,
 } from "../lib/zero-network.mjs";
@@ -70,30 +77,140 @@ test("a missing chain is added, then the switch is retried", async () => {
   assert.equal(rejected.length, 1);
 });
 
-test("EIP-6963 prefers MetaMask over another injected provider", async () => {
-  const other = { name: "other", request() {} };
-  const metamask = { name: "mm", isMetaMask: true, request() {} };
-  const listeners = new Set();
-  globalThis.window = {
-    ethereum: other,
-    addEventListener(type, fn) {
-      if (type === "eip6963:announceProvider") listeners.add(fn);
-    },
-    removeEventListener(type, fn) {
-      listeners.delete(fn);
-    },
-    dispatchEvent() {
-      for (const fn of listeners) {
-        fn({ detail: { info: { rdns: "io.other" }, provider: other } });
-        fn({ detail: { info: { rdns: "io.metamask" }, provider: metamask } });
-      }
-      return true;
-    },
-  };
+test("wallet copy is not tied to one extension", () => {
+  assert.equal(NO_WALLET.includes("MetaMask"), false);
+  assert.match(NO_WALLET, /wallet/i);
+});
+
+test("EIP-6963 lists every announced wallet and does not prefer one", async () => {
+  const announced = [
+    ["io.rabby", "Rabby"],
+    ["io.zerion.wallet", "Zerion"],
+    ["com.okex.wallet", "OKX Wallet"],
+    ["com.coinbase.wallet", "Coinbase Wallet"],
+    ["app.phantom", "Phantom"],
+    ["com.brave.wallet", "Brave Wallet"],
+    ["io.metamask", "MetaMask"],
+  ].map(([rdns, name]) => ({
+    info: { rdns, name, icon: `data:image/svg+xml,${rdns}` },
+    provider: { rdns, request() {} },
+  }));
+  installDom({
+    ethereum: announced[6].provider,
+    announce: [...announced, announced[6]],
+  });
   try {
-    assert.equal(await discoverEthereum(0), metamask);
+    const wallets = await discoverWallets(0);
+    assert.deepEqual(
+      wallets.map((wallet) => wallet.rdns),
+      announced.map((detail) => detail.info.rdns),
+    );
+    assert.deepEqual(
+      wallets.map((wallet) => wallet.name),
+      announced.map((detail) => detail.info.name),
+    );
+    assert.equal(wallets[0].icon, "data:image/svg+xml,io.rabby");
+    assert.equal(wallets[0].provider, announced[0].provider);
+    assert.equal(wallets.length, 7);
+    assert.equal(availableWallet(wallets), null);
+    assert.equal(await discoverEthereum(0), null);
   } finally {
-    delete globalThis.window;
+    restoreDom();
+  }
+});
+
+test("one announced wallet is used, and window.ethereum is not added beside it", async () => {
+  const rabby = { request() {} };
+  const injected = { request() {} };
+  installDom({
+    ethereum: injected,
+    announce: [{ info: { rdns: "io.rabby", name: "Rabby", icon: "data:image/png,rabby" }, provider: rabby }],
+  });
+  try {
+    const wallets = await discoverWallets(0);
+    assert.equal(wallets.length, 1);
+    assert.equal(wallets[0].name, "Rabby");
+    assert.equal(availableWallet(wallets)?.provider, rabby);
+    assert.equal(await discoverEthereum(0), rabby);
+  } finally {
+    restoreDom();
+  }
+});
+
+test("no announcement falls back to window.ethereum as Browser wallet", async () => {
+  const injected = { request() {} };
+  installStorage();
+  installDom({ ethereum: injected, announce: [] });
+  try {
+    const wallets = await discoverWallets(0);
+    assert.equal(wallets.length, 1);
+    assert.equal(wallets[0].name, "Browser wallet");
+    assert.equal(wallets[0].provider, injected);
+    assert.equal(await discoverEthereum(0), injected);
+    assert.equal(chooseWallet(wallets[0]), injected);
+    assert.equal(localStorage.getItem(WALLET_RDNS_KEY), wallets[0].rdns);
+    clearChosenWallet();
+    localStorage.setItem(WALLET_RDNS_KEY, wallets[0].rdns);
+    assert.equal(await discoverEthereum(0), injected);
+  } finally {
+    restoreDom();
+  }
+});
+
+test("nothing injected yields no wallet", async () => {
+  installDom({ ethereum: null, announce: [] });
+  try {
+    assert.deepEqual(await discoverWallets(0), []);
+    assert.equal(await discoverEthereum(0), null);
+    assert.equal(availableWallet([]), null);
+  } finally {
+    restoreDom();
+  }
+});
+
+test("remembered rdns reconnects to that wallet until disconnect", async () => {
+  const rabby = { request() {} };
+  const metamask = { isMetaMask: true, request() {} };
+  installStorage();
+  installDom({
+    ethereum: metamask,
+    announce: [
+      { info: { rdns: "io.rabby", name: "Rabby", icon: "data:image/svg+xml,r" }, provider: rabby },
+      { info: { rdns: "io.metamask", name: "MetaMask", icon: "data:image/svg+xml,m" }, provider: metamask },
+    ],
+  });
+  try {
+    localStorage.setItem(WALLET_RDNS_KEY, "io.rabby");
+    assert.equal(rememberedWalletRdns(), "io.rabby");
+    const wallets = await discoverWallets(0);
+    assert.equal(availableWallet(wallets)?.provider, rabby);
+    assert.equal(await discoverEthereum(0), rabby);
+    assert.equal(chooseWallet(wallets[1]), metamask);
+    assert.equal(localStorage.getItem(WALLET_RDNS_KEY), "io.metamask");
+    assert.equal(await discoverEthereum(0), metamask);
+    clearChosenWallet();
+    assert.equal(localStorage.getItem(WALLET_RDNS_KEY), null);
+    assert.equal(rememberedWalletRdns(), null);
+    assert.equal(availableWallet(wallets), null);
+    assert.equal(await discoverEthereum(0), null);
+  } finally {
+    restoreDom();
+  }
+});
+
+test("a remembered wallet that is gone does not block the only remaining one", async () => {
+  const rabby = { request() {} };
+  installStorage();
+  installDom({
+    announce: [{ info: { rdns: "io.rabby", name: "Rabby", icon: "" }, provider: rabby }],
+  });
+  try {
+    localStorage.setItem(WALLET_RDNS_KEY, "io.metamask");
+    const wallets = await discoverWallets(0);
+    assert.equal(availableWallet(wallets)?.provider, rabby);
+    assert.equal(await discoverEthereum(0), rabby);
+  } finally {
+    restoreDom();
   }
 });
 
@@ -282,6 +399,46 @@ test("a mint send retries only before a hash exists and the nonce is unchanged",
   );
   assert.equal(sends, 1);
 });
+
+function installDom({ ethereum = null, announce = [] } = {}) {
+  const listeners = new Set();
+  globalThis.window = {
+    ethereum,
+    addEventListener(type, fn) {
+      if (type === "eip6963:announceProvider") listeners.add(fn);
+    },
+    removeEventListener(type, fn) {
+      listeners.delete(fn);
+    },
+    dispatchEvent() {
+      for (const fn of listeners) {
+        for (const detail of announce) fn({ detail });
+      }
+      return true;
+    },
+  };
+}
+
+function installStorage() {
+  const map = new Map();
+  globalThis.localStorage = {
+    getItem(key) {
+      return map.has(key) ? map.get(key) : null;
+    },
+    setItem(key, value) {
+      map.set(String(key), String(value));
+    },
+    removeItem(key) {
+      map.delete(key);
+    },
+  };
+}
+
+function restoreDom() {
+  clearChosenWallet();
+  delete globalThis.window;
+  delete globalThis.localStorage;
+}
 
 function json(body) {
   return { json: async () => ({ jsonrpc: "2.0", id: 1, ...body }) };

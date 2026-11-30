@@ -2,7 +2,17 @@
 
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
-import { addZeroChain, discoverEthereum, walletMessage } from "@/lib/zero-network.mjs";
+import { WalletPicker } from "@/components/wallet-picker";
+import {
+  addZeroChain,
+  availableWallet,
+  chooseWallet,
+  discoverWallets,
+  NO_WALLET,
+  walletMessage,
+  type AnnouncedWallet,
+  type EthereumProvider,
+} from "@/lib/zero-network.mjs";
 
 export function AddZeroButton({
   className,
@@ -13,17 +23,36 @@ export function AddZeroButton({
 }) {
   const [note, setNote] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [choices, setChoices] = useState<AnnouncedWallet[] | null>(null);
 
-  async function add() {
+  async function add(selected?: AnnouncedWallet) {
     setNote(null);
-    const provider = await discoverEthereum();
-    if (!provider) {
-      setNote("No wallet installed. Install MetaMask, then try again.");
+    let current: EthereumProvider | null = null;
+    if (selected) {
+      setChoices(null);
+      current = chooseWallet(selected);
+    } else {
+      const wallets = await discoverWallets();
+      const chosen = availableWallet(wallets);
+      if (!chosen && wallets.length > 1) {
+        setChoices(wallets);
+        return;
+      }
+      if (!chosen) {
+        setChoices(null);
+        setNote(NO_WALLET);
+        return;
+      }
+      setChoices(null);
+      current = chooseWallet(chosen);
+    }
+    if (!current) {
+      setNote(NO_WALLET);
       return;
     }
     setBusy(true);
     try {
-      await addZeroChain(provider);
+      await addZeroChain(current);
     } catch (error) {
       console.error("zins add Zero failed", error);
       setNote(walletMessage(error));
@@ -34,9 +63,10 @@ export function AddZeroButton({
 
   return (
     <span className={className?.includes("w-full") ? "flex w-full flex-col" : "inline-flex flex-col"}>
-      <Button type="button" variant={variant} className={className} onClick={add} disabled={busy}>
+      <Button type="button" variant={variant} className={className} onClick={() => void add()} disabled={busy}>
         Add Zero network
       </Button>
+      {choices ? <WalletPicker wallets={choices} onChoose={(wallet) => void add(wallet)} /> : null}
       {note ? <span className="mt-2 text-sm text-white/70">{note}</span> : null}
     </span>
   );
