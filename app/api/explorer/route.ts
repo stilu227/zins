@@ -7,5 +7,7 @@ export const maxDuration = 30;
 export async function GET() {
   await connection();
   const body = await loadExplorer(loadConfig());
-  return Response.json(body, { headers: { "cache-control": "no-store" } });
+  return Response.json(body, {
+    headers: { "cache-control": "no-store, max-age=0", "cdn-cache-control": "no-store" },
+  });
 }

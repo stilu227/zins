@@ -1,7 +1,7 @@
 {
   "chainId": 33002,
   "scannedThrough": 31686,
-  "note": "Verified receipts with status 1. Scanning resumes at scannedThrough + 1.",
+  "note": "Verified receipts with status 1. scannedThrough is the contiguous prefix. Later transactions are merged by hash so a pruned mint is not lost.",
   "transactions": [
     {
       "hash": "0xf711d638146ed523bad9b088f50b1303093755d522dcf61e732ec50fc1970c87",
@@ -19,6 +19,17 @@
       "blockNumber": 31686,
       "transactionIndex": 22,
       "from": "0xe1c71091feb9550dd581ed4214c5d604d80e9b9c",
+      "to": "0x51cbfeff1290026425d001efb339e0ac95f949e2",
+      "value": "1000000000000000000",
+      "input": "data:application/json,{\"p\":\"lz-20\",\"op\":\"mint\",\"tick\":\"zins\",\"amt\":\"1000\"}",
+      "status": "0x1",
+      "contract": false
+    },
+    {
+      "hash": "0xc48fab09844605221f6e628b085dfb9486b4a82755ddc6baa7789b3762868e3a",
+      "blockNumber": 33219,
+      "transactionIndex": 0,
+      "from": "0xf5a02e1184509445dc9381a60173b3b40f00d5bf",
       "to": "0x51cbfeff1290026425d001efb339e0ac95f949e2",
       "value": "1000000000000000000",
       "input": "data:application/json,{\"p\":\"lz-20\",\"op\":\"mint\",\"tick\":\"zins\",\"amt\":\"1000\"}",
