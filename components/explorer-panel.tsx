@@ -189,11 +189,6 @@ export function ExplorerPanel() {
         </div>
       ) : null}
       {payload.indexing?.note ? <p className="mt-2 max-w-xl text-sm leading-6 text-white/50">{payload.indexing.note}</p> : null}
-      {payload.indexing?.gapWarning ? (
-        <p className="mt-2 max-w-xl text-sm leading-6 text-white/50">
-          {payload.indexing.gapWarning} Totals can be missing mints from that range.
-        </p>
-      ) : null}
 
       <div className="mt-12">
         <p className="text-[11px] uppercase tracking-[0.18em] text-white/40">Minted</p>
