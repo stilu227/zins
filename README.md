@@ -14,6 +14,10 @@ Deploy and transfer stay 0-value transactions to the sender. v0.1 free self-mint
 
 The default treasury is `0x51cBfeFf1290026425d001EFB339e0aC95F949e2`. It has to be an EIP-55 checksummed address. The price and that address are shown before any signature. This site never asks for a private key. The wallet signs.
 
+## v0.3 — market
+
+`/market` trades zins for ZRO with no contract and no fee. A seller locks a lot with a `list` self-transaction. A buyer sends one transaction that pays the seller the exact price and carries a `buy` op, and the indexer moves the lot in that same transaction. `cancel` takes effect 24 blocks (about a minute) later, so it cannot front-run a buy. The page stays closed and shows **Trading opens after mint-out** until `minted == max`. Rules are in [PROTOCOL.md](PROTOCOL.md#v03--market).
+
 ## Run locally
 
 ```bash
@@ -52,6 +56,9 @@ npm run dev
 | `MINT_PRICE_WEI` | Exact wei of a valid mint. Default `1000000000000000000` (1 ZRO). |
 | `MINT_PRICE` | Alias of `MINT_PRICE_WEI` when the wei variable is unset. |
 | `INDEX_BATCH` | Blocks pulled per explorer request. Default `24`. |
+| `CANCEL_DELAY_BLOCKS` | Market rule. Blocks between a cancel and the lot returning. Default `24`. Consensus: leave it alone. |
+| `MIN_LOT` | Market rule. Smallest listable amount in zins. Default `1`. Consensus: leave it alone. |
+| `UPSTASH_REDIS_REST_URL` / `UPSTASH_REDIS_REST_TOKEN` | Optional. Holds the 90 s buy reservation. `KV_REST_API_URL` / `KV_REST_API_TOKEN` (Vercel's Upstash integration) also work. Without them the hold is per server instance. |
 
 `ZERO_RPC_URL` stays on the server. Wallets add Zero through this site's `/api/rpc` proxy, which caches reads and stops calling the upstream while it is in backoff. Do not put a secret in the URL.
 

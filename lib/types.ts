@@ -21,6 +21,8 @@ export interface FeedRow {
   direction: string;
   dstEid: number | null;
   value: string;
+  listing?: string;
+  price?: string;
 }
 
 export interface ExplorerData {
@@ -48,6 +50,8 @@ export interface AddressLookup {
   address?: string;
   balance?: string;
   pct?: string;
+  available?: string;
+  locked?: string;
   events?: FeedRow[];
 }
 
@@ -80,4 +84,58 @@ export interface ExplorerPayload {
   } | null;
   data: ExplorerData | null;
   lookup?: AddressLookup | null;
+}
+
+export interface MarketListing {
+  id: string;
+  seller: string;
+  amount: string;
+  amountRaw: string;
+  price: string;
+  priceRaw: string;
+  priceWei: string;
+  unitPrice: string;
+  status: "active" | "cancelling" | "sold" | "cancelled";
+  listBlock: number;
+  cancelAt: number | null;
+  blocksLeft: number | null;
+  closedBlock: number | null;
+  buyer: string;
+  saleTx: string;
+  pending?: boolean;
+}
+
+export interface MarketView {
+  open: boolean;
+  deployed: boolean;
+  minted: string;
+  max: string;
+  progress: number;
+  unit: string;
+  cancelDelay: number;
+  minLot: string;
+  head: number | null;
+  floor: string | null;
+  listedAmount: string;
+  listingCount: number;
+  saleCount: number;
+  volume: string;
+  listings: MarketListing[];
+  sales: MarketListing[];
+  mine: MarketListing[] | null;
+}
+
+export interface MarketPayload {
+  mode: "demo" | "live" | "error";
+  demo: boolean;
+  message: string | null;
+  detail: string | null;
+  explorerBaseUrl: string;
+  walletRpcPath: string;
+  reachable: boolean;
+  chainIdOk: boolean;
+  indexing: ExplorerPayload["indexing"];
+  synced: boolean;
+  market: MarketView;
+  account: { address: string; available: string; availableRaw: string; locked: string } | null;
 }
