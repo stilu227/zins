@@ -86,3 +86,60 @@ The scanner in this repo debits outbound sends it can see on Zero. It applies an
 ## Indexer order
 
 Sort by block number, then transaction index. The first valid deploy wins. Mints that arrive after `max` is reached are invalid. A balance is the sum of valid mints, transfers, outbound lzsend debits, and verified inbound credits for that address.
+
+## v0.3 — market
+
+v0.3 adds three operations so zins can be traded for ZRO without a contract. Zero does not allow arbitrary contract deployment, so the market is calldata plus the indexer rules below. deploy, mint, transfer and lzsend are unchanged. Before v0.3, `list`, `buy` and `cancel` were unknown ops and moved nothing. They still move nothing until trading opens, so every v0.2 balance replays identically.
+
+There is no marketplace fee. The buyer pays the seller directly, in full.
+
+### Trading gate
+
+`list` and `buy` are valid only after **mint-out**: `minted` equals `max` for the tick at that transaction's position (block, then transaction index). There is no burn, so the gate never closes again. There is no fallback date. Before mint-out both ops are invalid with reason `trading not open`.
+
+### list
+
+```json
+{"p":"lz-20","op":"list","tick":"zins","amt":"5000","price":"12.5"}
+```
+
+A 0-value transaction to self. `amt` is in zins (same rules as transfer). `price` is the **total** price of the lot in ZRO, a decimal string with at most 18 fractional digits, and must be positive. `amt` must be at least `MIN_LOT` (default `1`) and at most the sender's available balance.
+
+A valid list moves `amt` from the seller's available balance to a locked balance and opens a listing whose **id is the list transaction hash**. Locked zins cannot be transferred, bridged or listed again. They still belong to the seller and count in holder balances and supply. Listings do not expire.
+
+### buy
+
+```json
+{"p":"lz-20","op":"buy","tick":"zins","id":"0x<list tx hash>"}
+```
+
+The buyer sends **one** transaction **to the seller** with `value` equal to the listing price in wei, exactly. The payment and the delivery are the same transaction. A buy is valid when the gate is open, the listing exists for this tick, it is active (or its cancel is not yet due, see below), the transaction `to` is the seller, `value` equals the price, and the buyer is not the seller.
+
+A valid buy moves the whole lot from the seller's locked balance to the buyer's available balance and marks the listing `sold`. There are no partial fills.
+
+Lots fill first come, first served, in (block, transaction index) order. **A later buy of the same listing is invalid (`listing already sold`), and its ZRO has already reached the seller.** Without a contract the chain cannot refund it. The site holds a listing for one buyer for 90 seconds while they sign, so this only happens when two people pay outside that hold. A wrong price or a wrong `to` is also invalid and also not refunded by the protocol. Use the builders in `lib/protocol.mjs`.
+
+### cancel
+
+```json
+{"p":"lz-20","op":"cancel","tick":"zins","id":"0x<list tx hash>"}
+```
+
+A 0-value transaction to self, from the seller, for an active listing. A cancel does not take effect at once. It sets `cancelAt = block + CANCEL_DELAY_BLOCKS` (default `24`). A buy that lands in any block **before** `cancelAt` still fills, even in the same block as the cancel or after it in that block. Before the first transaction of block `cancelAt` is applied, the lot returns to the seller's available balance and the listing becomes `cancelled`. The delay stops a seller from cancelling ahead of a buy that is already on its way.
+
+`CANCEL_DELAY_BLOCKS = 24` is about one minute. Zero averaged 2.53 s per block over 240 blocks on the public RPC on 2026-11-30 (median gap 2 s).
+
+### Market parameters
+
+| Parameter | Default | Note |
+| --- | --- | --- |
+| `CANCEL_DELAY_BLOCKS` | `24` | About 60 s at 2.5 s per block. |
+| `MIN_LOT` | `1` | Smallest listable amount, in zins. |
+| fee | none | The buyer's ZRO goes to the seller in full. |
+| expiry | none | Listings stay open until sold or cancelled. |
+
+These are consensus rules. Every indexer must use the same values. Changing one changes how history replays.
+
+### Indexer order (v0.3)
+
+Sort by block number, then transaction index. Before applying the transactions of a block, return the lots of every listing whose `cancelAt` is at or before that block. A holder's balance is available plus locked. Invalid market ops are recorded and move nothing.

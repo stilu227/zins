@@ -1,4 +1,5 @@
 import type { ZinsConfig } from "./config.mjs";
+import type { MarketPayload } from "./types";
 
 export interface HolderRow {
   address: string;
@@ -23,6 +24,8 @@ export interface FeedRow {
   direction: string;
   dstEid: number | null;
   value: string;
+  listing?: string;
+  price?: string;
 }
 
 export interface ExplorerData {
@@ -83,3 +86,21 @@ export interface ExplorerPayload {
 export function loadStatus(config: ZinsConfig): Promise<ExplorerPayload>;
 export function loadExplorer(config: ZinsConfig): Promise<ExplorerPayload>;
 export function loadAddress(config: ZinsConfig, address: string): Promise<ExplorerPayload>;
+export function loadMarket(config: ZinsConfig, account?: string): Promise<MarketPayload>;
+export interface IndexedListing {
+  id: string;
+  tick: string;
+  seller: string;
+  amt: string;
+  amtBase: string;
+  price: string;
+  priceWei: string;
+  status: "active" | "cancelling" | "sold" | "cancelled";
+  listBlock: number;
+  listIndex: number;
+  cancelAt: number | null;
+  closedBlock: number | null;
+  buyer: string;
+  saleTx: string;
+}
+export function readListing(config: ZinsConfig, id: string): Promise<{ payload: MarketPayload; listing: IndexedListing | null }>;

@@ -7,6 +7,7 @@ import { cn } from "@/lib/utils";
 
 const links = [
   { href: "/", label: "Mint" },
+  { href: "/market", label: "Market" },
   { href: "/explorer", label: "Explorer" },
 ];
 
