@@ -3,7 +3,7 @@ import { createServer } from "node:http";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { loadConfig } from "../lib/config.mjs";
-import { loadExplorer, resetIndexSession, scanToHead } from "../lib/indexer.mjs";
+import { loadExplorer, loadStatus, resetIndexSession, scanToHead } from "../lib/indexer.mjs";
 import { DEFAULT_TREASURY, inscriptionCalldata, mintOp, utf8ToHex } from "../lib/protocol.mjs";
 import { createMemoryStore, indexStateKey } from "../lib/store.mjs";
 
@@ -20,15 +20,19 @@ function listen(handler) {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
     const json = JSON.parse(Buffer.concat(chunks).toString() || "{}");
-    calls.push({ method: json.method, params: json.params || [] });
-    try {
-      const result = await handler(json.method, json.params || []);
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({ jsonrpc: "2.0", id: json.id, result }));
-    } catch (error) {
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({ jsonrpc: "2.0", id: json.id, error: { code: -32000, message: error.message } }));
-    }
+    const items = Array.isArray(json) ? json : [json];
+    const reply = async (call) => {
+      calls.push({ method: call.method, params: call.params || [] });
+      try {
+        const result = await handler(call.method, call.params || []);
+        return { jsonrpc: "2.0", id: call.id, result };
+      } catch (error) {
+        return { jsonrpc: "2.0", id: call.id, error: { code: -32000, message: error.message } };
+      }
+    };
+    const body = Array.isArray(json) ? await Promise.all(items.map(reply)) : await reply(items[0]);
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify(body));
   });
   return new Promise((resolve) => {
     server.listen(0, "127.0.0.1", () => {
@@ -77,6 +81,12 @@ test("checkpoint file is the verified deploy and mint", () => {
   assert.equal(mint.blockNumber, 31686);
   assert.equal(mint.transactionIndex, 22);
   assert.equal(utf8ToHex(mint.input), MINT_INPUT);
+  const later = checkpoint.transactions[2];
+  assert.equal(later.hash, "0xc48fab09844605221f6e628b085dfb9486b4a82755ddc6baa7789b3762868e3a");
+  assert.equal(later.blockNumber, 33219);
+  assert.equal(later.transactionIndex, 0);
+  assert.equal(later.from, "0xf5a02e1184509445dc9381a60173b3b40f00d5bf");
+  assert.equal(checkpoint.scannedThrough, 31686);
 });
 
 test("redis config accepts the Vercel KV names and the Upstash names", () => {
@@ -128,8 +138,8 @@ test("a pruned start block seeds the checkpoint and scans from the retained bloc
     assert.equal(explorer.mode, "live");
     assert.equal(JSON.stringify(explorer).includes("2149000"), false);
     assert.equal(explorer.data.deployed, true);
-    assert.equal(explorer.data.mintedRaw, "2000");
-    assert.equal(explorer.data.mintCount, 2);
+    assert.equal(explorer.data.mintedRaw, "3000");
+    assert.equal(explorer.data.mintCount, 3);
     assert.ok(explorer.data.feed.some((event) => event.hash === MINT_HASH && event.valid));
     assert.match(explorer.indexing.note || "", /checkpoint/i);
     assert.match(explorer.indexing.gapWarning || "", /31687/);
@@ -170,7 +180,7 @@ test("historical routing busy skips ahead without freezing the RPC", async () =>
     const explorer = await loadExplorer(liveConfig(rpc.url));
     assert.equal(explorer.demo, false);
     assert.equal(explorer.mode, "live");
-    assert.equal(explorer.data.mintedRaw, "2000");
+    assert.equal(explorer.data.mintedRaw, "3000");
     assert.equal(explorer.indexing.done, true);
     assert.match(explorer.indexing.gapWarning || "", /pruned/);
     assert.equal(blockNumbers(rpc.calls).some((n) => n >= retained), true);
@@ -215,13 +225,13 @@ test("a saved cursor resumes after the checkpoint instead of rescanning it", asy
   try {
     const first = await scanToHead(config, { maxBlocks: 20, budgetMs: 5000 });
     assert.equal(first.mode, "live");
-    assert.equal(first.mintCount, 2);
+    assert.equal(first.mintCount, 3);
     assert.equal(first.holders.some((row) => row.address === DEPLOYER), true);
     assert.equal(blockNumbers(rpc.calls).some((n) => n <= checkpoint.scannedThrough), false);
     const saved = await store.get(indexStateKey(config));
     assert.equal(saved.v, 1);
     assert.equal(saved.scannedThrough, 31688);
-    assert.equal(saved.state.tokens.zins.mintCount, 2);
+    assert.equal(saved.state.tokens.zins.mintCount, 3);
     assert.equal(typeof saved.state.tokens.zins.balances[DEPLOYER].$bigint, "string");
     assert.ok(saved.txs.some((tx) => tx.hash === MINT_HASH));
     saved.state.listings = { abc: { seller: DEPLOYER } };
@@ -240,7 +250,7 @@ test("a saved cursor resumes after the checkpoint instead of rescanning it", asy
     assert.deepEqual(requested.filter((n) => n < 31689), []);
     assert.equal(requested.includes(31689), true);
     assert.equal(second.indexing.scannedThrough, 31689);
-    assert.equal(second.mintCount, 2);
+    assert.equal(second.mintCount, 3);
     assert.equal(second.indexing.historySource, "redis");
     const restored = await store.get(indexStateKey(config));
     assert.deepEqual(restored.state.listings, { abc: { seller: DEPLOYER } });
@@ -248,7 +258,51 @@ test("a saved cursor resumes after the checkpoint instead of rescanning it", asy
     assert.deepEqual(restored.state.tokens.zins.locked, { [DEPLOYER]: { $bigint: "1000" } });
     assert.equal(restored.state.tokens.zins.saleCount, 4);
     assert.deepEqual(restored.state.tokens.zins.volumeWei, { $bigint: "42" });
-    assert.equal(restored.state.tokens.zins.mintCount, 2);
+    assert.equal(restored.state.tokens.zins.mintCount, 3);
+    const seeded = restored.state.tokens.zins.balances["0xf5a02e1184509445dc9381a60173b3b40f00d5bf"];
+    assert.equal(seeded.$bigint, (1000n * 10n ** 18n).toString());
+  } finally {
+    rpc.server.close();
+  }
+});
+
+test("a finished scan reads a fresh head and continues", async () => {
+  let head = 31688;
+  const blocks = new Map();
+  const rpc = await listen(async (method, params) => {
+    if (method === "eth_chainId") return "0x80ea";
+    if (method === "eth_blockNumber") return "0x" + head.toString(16);
+    if (method === "eth_getCode") return "0x";
+    if (method === "eth_getBlockByNumber") {
+      const n = Number(BigInt(params[0]));
+      return { number: params[0], transactions: blocks.get(n) || [] };
+    }
+    if (method === "eth_getBlockReceipts") {
+      const n = Number(BigInt(params[0]));
+      return (blocks.get(n) || []).map((tx) => ({ transactionHash: tx.hash, status: "0x1" }));
+    }
+    if (method === "eth_getTransactionReceipt") return { status: "0x1", transactionHash: params[0] };
+    throw new Error(`unexpected ${method}`);
+  });
+  try {
+    const config = liveConfig(rpc.url);
+    const first = await loadExplorer(config);
+    assert.equal(first.indexing.done, true);
+    assert.equal(first.indexing.head, 31688);
+    rpc.calls.length = 0;
+    head = 31690;
+    const late = "0x" + "44".repeat(32);
+    blocks.set(31690, [mintTx(31690, late)]);
+    const second = await loadExplorer(config);
+    assert.equal(second.indexing.head, 31690);
+    assert.equal(second.indexing.done, true);
+    assert.equal(second.indexing.scannedThrough, 31690);
+    assert.ok(blockNumbers(rpc.calls).includes(31690));
+    assert.ok(second.data.feed.some((event) => event.hash === late && event.valid));
+    rpc.calls.length = 0;
+    head = 31691;
+    await loadStatus(config);
+    assert.ok(blockNumbers(rpc.calls).includes(31691));
   } finally {
     rpc.server.close();
   }

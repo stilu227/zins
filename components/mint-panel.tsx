@@ -330,8 +330,7 @@ export function MintPanel() {
 
         <aside className="border border-white/15 bg-background p-6 md:p-7">
           <p className="text-center text-3xl font-medium tracking-[-0.04em]">{mintAmountLabel} zins</p>
-          <AddZeroButton className="mt-6 w-full" />
-          <Button type="button" size="lg" className="mt-3 w-full" onClick={mint} disabled={!canMint}>
+          <Button type="button" size="lg" className="mt-6 w-full" onClick={mint} disabled={!canMint}>
             Mint {mintAmountLabel} zins
           </Button>
           {account ? (

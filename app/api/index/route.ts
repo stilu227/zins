@@ -14,17 +14,23 @@ function authorized(request: NextRequest) {
 async function run(request: NextRequest) {
   await connection();
   if (!authorized(request)) {
-    return Response.json({ ok: false, error: "unauthorized" }, { status: 401, headers: { "cache-control": "no-store" } });
+    return Response.json(
+      { ok: false, error: "unauthorized" },
+      { status: 401, headers: { "cache-control": "no-store, max-age=0", "cdn-cache-control": "no-store" } },
+    );
   }
   try {
     const summary = await scanToHead(loadConfig(), { maxBlocks: 500, budgetMs: 20000 });
-    return Response.json({ ok: true, ...summary }, { headers: { "cache-control": "no-store" } });
+    return Response.json(
+      { ok: true, ...summary },
+      { headers: { "cache-control": "no-store, max-age=0", "cdn-cache-control": "no-store" } },
+    );
   } catch (error) {
     const message = error instanceof Error ? error.message : "Zero RPC is busy / not live yet";
     const detail = error && typeof error === "object" && "detail" in error ? String(error.detail || "") : "";
     return Response.json(
       { ok: false, error: message, detail },
-      { status: 503, headers: { "cache-control": "no-store" } },
+      { status: 503, headers: { "cache-control": "no-store, max-age=0", "cdn-cache-control": "no-store" } },
     );
   }
 }

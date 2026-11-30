@@ -366,14 +366,17 @@ function listen(handler) {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
     const json = JSON.parse(Buffer.concat(chunks).toString() || "{}");
-    try {
-      const result = await handler(json.method, json.params || []);
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({ jsonrpc: "2.0", id: json.id, result }));
-    } catch (error) {
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({ jsonrpc: "2.0", id: json.id, error: { code: -32000, message: error.message } }));
-    }
+    const reply = async (call) => {
+      try {
+        const result = await handler(call.method, call.params || []);
+        return { jsonrpc: "2.0", id: call.id, result };
+      } catch (error) {
+        return { jsonrpc: "2.0", id: call.id, error: { code: -32000, message: error.message } };
+      }
+    };
+    const body = Array.isArray(json) ? await Promise.all(json.map(reply)) : await reply(json);
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify(body));
   });
   return new Promise((resolve) => {
     server.listen(0, "127.0.0.1", () => {
