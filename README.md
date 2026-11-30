@@ -12,7 +12,7 @@ A mint is a transaction that pays exactly `MINT_PRICE_WEI` (default 1 ZRO, `1000
 
 Deploy and transfer stay 0-value transactions to the sender. v0.1 free self-mints are no longer valid.
 
-The default treasury is `0x51cBfeFf1290026425d001EFB339e0aC95F949e2`. It has to be an EIP-55 checksummed address. The price and that address are shown before any signature. This site never asks for a private key. The wallet signs.
+The default treasury is `0x51cBfeFf1290026425d001EFB339e0aC95F949e2`. It has to be an EIP-55 checksummed address. The site does not display that address or the price. This site never asks for a private key. The wallet signs.
 
 ## Run locally
 
@@ -24,7 +24,9 @@ npm run dev
 
 The dev server listens on [http://127.0.0.1:3456](http://127.0.0.1:3456). Mint is `/`. The explorer is `/explorer`.
 
-With `ZERO_RPC_URL` unset, the mint page says **Mint opens when Zero's public RPC goes live** and the button stays off. The explorer serves a simulated history and labels it **DEMO DATA**. Set `ZERO_RPC_URL` later and redeploy; no code change is required. The mint turns on only after `eth_chainId` is `0x80ea` and a block read succeeds. A 429 or a dead endpoint shows **Zero RPC is busy / not live yet**, pauses further reads for about a minute, and leaves the explorer on demo data until a scan succeeds.
+With `ZERO_RPC_URL` unset, the mint page says **Mint opens when Zero's public RPC goes live** and the button stays off. The explorer says **Syncing** and does not invent balances. Set `ZINS_DEMO=1` only on a local machine when you want the old simulated history, labeled **DEMO DATA**. That flag is off by default and must stay off in production.
+
+The mint turns on only after `eth_chainId` is `0x80ea` and a block read succeeds. A 429 or a dead endpoint shows **Zero RPC is busy / not live yet** and pauses further reads for about a minute. If the checkpoint or a saved cursor already has inscriptions, those real rows stay on screen. Otherwise the explorer stays on **Syncing**.
 
 To index a live or local chain:
 
@@ -37,7 +39,7 @@ export EXPLORER_BASE_URL=https://your-explorer.example
 npm run dev
 ```
 
-`npm run index` prints a JSON summary. It uses the same demo history when `ZERO_RPC_URL` is empty, and otherwise scans from `START_BLOCK`.
+`npm run index` prints a JSON summary. With `ZERO_RPC_URL` empty it reports syncing, unless `ZINS_DEMO=1`. Otherwise it scans from the checkpoint or `START_BLOCK`.
 
 `npm test` checks the reference calldata, the paid-mint rules, the demo balances, and a scan against a mock JSON-RPC.
 
@@ -45,13 +47,17 @@ npm run dev
 
 | Variable | Role |
 | --- | --- |
-| `ZERO_RPC_URL` | Optional. Leave empty to ship coming-soon mint and DEMO DATA. Set a Zero JSON-RPC later to turn mint and live indexing on. Server-only. |
-| `START_BLOCK` | First block to scan. Default `0`. Set this near the deploy block on a long chain. |
+| `ZERO_RPC_URL` | Optional. Leave empty and the mint stays closed. The explorer says Syncing. Set a Zero JSON-RPC to turn mint and live indexing on. Server-only. |
+| `START_BLOCK` | First block to scan. Use `31402`, the zins deploy block. The committed checkpoint covers that block through the verified mint at `31686`, and scanning resumes at `31687`. |
+| `ZINS_DEMO` | Dev only. Off by default. Set to `1` to serve simulated explorer history. Production must leave this unset. |
 | `EXPLORER_BASE_URL` | Optional. Transaction links are `{EXPLORER_BASE_URL}/tx/{hash}`. |
 | `TREASURY_ADDRESS` | Account that must receive a valid mint. Default `0x51cBfeFf1290026425d001EFB339e0aC95F949e2`. Must be EIP-55 checksummed. The zero address is rejected. |
 | `MINT_PRICE_WEI` | Exact wei of a valid mint. Default `1000000000000000000` (1 ZRO). |
 | `MINT_PRICE` | Alias of `MINT_PRICE_WEI` when the wei variable is unset. |
 | `INDEX_BATCH` | Blocks pulled per explorer request. Default `24`. |
+| `KV_REST_API_URL` | Upstash Redis REST URL from the Vercel “Upstash for Redis” integration. `UPSTASH_REDIS_REST_URL` is accepted when the KV name is unset. |
+| `KV_REST_API_TOKEN` | Token for that database. `UPSTASH_REDIS_REST_TOKEN` is the alternate name. |
+| `CRON_SECRET` | If set, `GET` or `POST /api/index` requires `Authorization: Bearer <CRON_SECRET>`. Vercel sends this on scheduled runs. |
 
 `ZERO_RPC_URL` stays on the server. Wallets add Zero through this site's `/api/rpc` proxy, which caches reads and stops calling the upstream while it is in backoff. Do not put a secret in the URL.
 
@@ -59,9 +65,9 @@ Copy `.env.example` to `.env.local` for `next dev`. The indexer reads the variab
 
 ## What the two pages do
 
-**Mint.** Connect an injected EIP-1193 wallet, add or switch to chain 33002, and send `Mint 1,000 zins for 1 ZRO`. The button builds the calldata with `buildMintTransaction` in `lib/protocol.mjs`. A transfer form sends a 0-value self-transaction. Until `ZERO_RPC_URL` is set, the page shows `Mint opens when Zero's public RPC goes live` and does not submit a mint. If the endpoint is busy, rate limited, or not chain id 33002, the page shows `Zero RPC is busy / not live yet` and the button stays off.
+**Mint.** The home page is the mint. Connect an injected EIP-1193 wallet, add or switch to chain 33002, and send `Mint 1,000 zins`. The button builds the calldata with `buildMintTransaction` in `lib/protocol.mjs`. Until `ZERO_RPC_URL` is set, the page shows `Mint opens when Zero's public RPC goes live` and does not submit a mint. If the endpoint is busy, rate limited, or not chain id 33002, the page shows `Zero RPC is busy / not live yet` and the button stays off. Minted, holders, mints remaining, and the live mint list come from the indexer. They say **Syncing** until real rows exist. Sample balances are never shown.
 
-**Explorer.** Progress against 21,000,000, holder count, mint count, a holder table, a recent inscription feed (valid and invalid), and an address lookup. Live mode walks blocks from `START_BLOCK` and applies `lib/protocol.mjs`. The first request indexes one batch and the page keeps polling until it catches the head.
+**Explorer.** Progress against 21,000,000, holder count, mint count, a holder table, a recent inscription feed (valid and invalid), and an address lookup. Live mode resumes from the saved cursor, or from the checkpoint at block 31686 when Redis is empty, and applies `lib/protocol.mjs`. A pruned or “historical routing busy” response skips ahead to the first retained block after the checkpoint and records a gap on the status. The page keeps polling until it catches the head. `/api/index` advances the same cursor on a schedule.
 
 Outbound `lzsend` is an EndpointV2 `send` whose message bytes are an LZ-20 inscription. The indexer debits the sender. A destination credit waits for DVN verification. This MVP does not scan other chains for inbound messages. The demo set includes one verified inbound credit.
 
@@ -70,15 +76,17 @@ Outbound `lzsend` is an EndpointV2 `send` whose message bytes are an LZ-20 inscr
 The app is a Next.js project. `vercel.json` selects the Next.js framework and tells API routes not to be cached by the CDN. Explorer, address, and `/api/rpc` routes allow up to 30 seconds.
 
 1. In Vercel, choose **Add New… → Project** and import this Git repository (the Origin repo Vercel is connected to). Framework preset: **Next.js**. Root directory: the repo root. Install command: `npm install`. Build command: `npm run build`. Leave the output directory on the Next.js default.
-2. Do not set `ZERO_RPC_URL` for the first production deploy. Treasury and mint price already default to `0x51cBfeFf1290026425d001EFB339e0aC95F949e2` and `1000000000000000000`.
-3. Deploy. The live site shows the coming-soon mint and the **DEMO DATA** explorer.
-4. When a Zero RPC is ready, open **Project → Settings → Environment Variables**, add `ZERO_RPC_URL` for Production (and Preview, if you want it there), then **Redeploy**. That is an environment change, not a code change. After the new deployment is up, a healthy chain id `0x80ea` enables mint. Visitors' wallets use `https://<your-domain>/api/rpc`, not the upstream URL.
+2. Set `ZERO_RPC_URL` to the Zero JSON-RPC and `START_BLOCK` to `31402`. Do not set `ZINS_DEMO`. Treasury and mint price already default to `0x51cBfeFf1290026425d001EFB339e0aC95F949e2` and `1000000000000000000`.
+3. In the Vercel project, open **Storage → Create → Upstash for Redis** (Marketplace). Connect the database to this project so Production receives `KV_REST_API_URL` and `KV_REST_API_TOKEN`. Optionally set `CRON_SECRET` to a long random string; scheduled calls to `/api/index` then must send `Authorization: Bearer <CRON_SECRET>`.
+4. Deploy, then redeploy once after the Redis variables exist so the new deployment can read them. A healthy chain id `0x80ea` enables mint. The explorer starts from `lib/checkpoint.json` (deploy `0xf711d638…` at block 31402 and mint `0x2eb5dc17…` at block 31686) and continues from the first block the RPC still has. Visitors' wallets use `https://<your-domain>/api/rpc`, not the upstream URL.
+
+The public Zero RPC only keeps a short window of recent blocks. `vercel.json` registers a Vercel Schedule that `GET`s `/api/index` every 15 minutes. That is the shortest interval Hobby allows (legacy Cron Jobs on Hobby are once per day and reject `*/5`; Schedules on Hobby allow every 15 minutes). On Pro, the same entry can be `* * * * *` for every minute. Each call scans a bounded batch from the saved cursor, so the index moves even when nobody has the site open.
 
 Optional variables, all with defaults in the code or unused when empty:
 
 | Variable | When to set it |
 | --- | --- |
-| `START_BLOCK` | First block to scan. Default `0`. Set this near the zins deploy block so the indexer does not walk empty history. |
+| `START_BLOCK` | Set to `31402` in production so the checkpoint applies. |
 | `EXPLORER_BASE_URL` | Makes transaction hashes link to `{EXPLORER_BASE_URL}/tx/{hash}`. |
 | `TREASURY_ADDRESS` | Only to replace the default. Must be EIP-55 checksummed. |
 | `MINT_PRICE_WEI` | Only to replace 1 ZRO (`1000000000000000000`). |

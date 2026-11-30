@@ -18,7 +18,8 @@ const geistMono = Geist_Mono({
 
 export const metadata: Metadata = {
   title: "zins — LZ-20 on Zero",
-  description: "Mint and explore zins, the first LZ-20 ticker on Zero. Inscriptions in calldata. Balances from the indexer.",
+  description:
+    "The first memecoin on Zero. LZ-20 inscriptions on Zero Interop Zone (chain 33002). Fair mint. Fixed supply. No token contract.",
 };
 
 export default function RootLayout({ children }: { children: ReactNode }) {
@@ -28,7 +29,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
         <div className="relative flex min-h-full flex-col overflow-hidden">
           <Arcs />
           <SiteHeader />
-          <main className="relative z-10 mx-auto w-full max-w-6xl flex-1 px-5 pb-20 pt-8 md:px-8 md:pt-12">
+          <main className="relative z-10 mx-auto w-full max-w-5xl flex-1 px-5 pb-20 pt-6 md:px-8 md:pt-10">
             {children}
           </main>
           <SiteFooter />

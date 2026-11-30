@@ -45,7 +45,7 @@ v0.2 changes mint only. A mint is valid only when both of these hold:
 
 Any other destination or value is an invalid mint. The sender is the account that receives the zins. Deploy and transfer stay 0-value transactions to self.
 
-`TREASURY_ADDRESS` and `MINT_PRICE_WEI` are indexer configuration. `MINT_PRICE` is accepted as an alias for the wei price. The default treasury is `0x51cBfeFf1290026425d001EFB339e0aC95F949e2`. It must be a checksummed (EIP-55) address; a lowercase or mis-cased address is rejected, and so is the zero address. The site shows the price and the treasury before the wallet signs.
+`TREASURY_ADDRESS` and `MINT_PRICE_WEI` are indexer configuration. `MINT_PRICE` is accepted as an alias for the wei price. The default treasury is `0x51cBfeFf1290026425d001EFB339e0aC95F949e2`. It must be a checksummed (EIP-55) address; a lowercase or mis-cased address is rejected, and so is the zero address. The site does not display that address.
 
 ## deploy
 

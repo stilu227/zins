@@ -52,7 +52,7 @@ export interface AddressLookup {
 }
 
 export interface ExplorerPayload {
-  mode: "demo" | "live" | "error";
+  mode: "demo" | "live" | "error" | "syncing";
   demo: boolean;
   message: string | null;
   detail: string | null;
@@ -77,6 +77,9 @@ export interface ExplorerPayload {
     head: number | null;
     scannedThrough: number | null;
     done: boolean;
+    historySource?: "redis" | "checkpoint" | "memory";
+    note?: string | null;
+    gapWarning?: string | null;
   } | null;
   data: ExplorerData | null;
   lookup?: AddressLookup | null;
