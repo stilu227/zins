@@ -12,7 +12,15 @@ import {
   formatDecimal,
   ZINS,
 } from "@/lib/protocol.mjs";
-import { buildWalletMintTx, discoverEthereum, ensureZero, walletMessage } from "@/lib/zero-network.mjs";
+import {
+  buildWalletMintTx,
+  discoverEthereum,
+  ensureZero,
+  RPC_BUSY_RETRY,
+  sendMintTransaction,
+  walletMessage,
+  withRpcRetry,
+} from "@/lib/zero-network.mjs";
 import { shortAddr, txUrl } from "@/lib/utils";
 
 interface StatusPayload {
@@ -114,7 +122,7 @@ export function MintPanel() {
         const body = (await response.json()) as ExplorerPayload;
         if (stop) return;
         setExplorer(body);
-        const wait = body.mode === "syncing" || (body.indexing && !body.indexing.done) ? 5000 : 15000;
+        const wait = body.mode === "live" ? (body.indexing && !body.indexing.done ? 4000 : 10000) : 8000;
         timer = window.setTimeout(tick, wait);
       } catch {
         if (stop) return;
@@ -182,6 +190,7 @@ export function MintPanel() {
   const mintAmountLabel = formatDecimal(status?.mintAmount || ZINS.lim);
   const canMint = Boolean(status?.reachable && status.chainIdOk && status.treasuryConfigured && account && !busy);
   const indexed = realIndex(explorer);
+  const catchingUp = Boolean(indexed && explorer?.indexing && !explorer.indexing.done);
   const liveMints = (indexed?.feed || []).filter((row) => row.op === "mint" && row.valid);
   const accountReady = account && balanceFor === account;
   const shownBalance = accountReady ? balance : null;
@@ -227,13 +236,29 @@ export function MintPanel() {
     if (!provider) return;
     for (let attempt = 0; attempt < 45; attempt++) {
       await new Promise((resolve) => setTimeout(resolve, 2000));
-      const receipt = (await provider.request({
-        method: "eth_getTransactionReceipt",
-        params: [hash],
-      })) as { status?: string } | null;
+      let receipt: { status?: string } | null = null;
+      try {
+        receipt = (await provider.request({
+          method: "eth_getTransactionReceipt",
+          params: [hash],
+        })) as { status?: string } | null;
+      } catch {
+        continue;
+      }
       if (!receipt) continue;
       const ok = receipt.status === "0x1" || receipt.status === "1";
       setTx({ hash, state: ok ? "confirmed" : "reverted" });
+      if (ok) {
+        try {
+          await fetch("/api/tx", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ hash }),
+          });
+        } catch {
+          // The block scanner can still pick the mint up while the block is retained.
+        }
+      }
       return;
     }
     setTx({ hash, state: "pending" });
@@ -248,11 +273,17 @@ export function MintPanel() {
     if (!status?.treasury) return;
     setBusy(true);
     setNote(null);
+    const retry = { onRetry: () => setNote(RPC_BUSY_RETRY) };
     try {
-      await ensureZero(provider);
-      const id = String(await provider.request({ method: "eth_chainId" })).toLowerCase();
+      await ensureZero(provider, retry);
+      const id = String(
+        await withRpcRetry(() => provider.request({ method: "eth_chainId" }), retry),
+      ).toLowerCase();
       setChainId(id);
-      const accounts = (await provider.request({ method: "eth_requestAccounts" })) as string[];
+      const accounts = (await withRpcRetry(
+        () => provider.request({ method: "eth_requestAccounts" }),
+        retry,
+      )) as string[];
       const from = accounts[0] ? String(accounts[0]) : "";
       if (!from) throw Object.assign(new Error("The wallet did not return an account."), { code: 4100 });
       setAccount(from);
@@ -268,12 +299,11 @@ export function MintPanel() {
         to: built.to,
         valueWei: built.value,
         data: built.data,
+        ...retry,
       });
       console.info("zins mint tx", txParams);
-      const hash = (await provider.request({
-        method: "eth_sendTransaction",
-        params: [txParams],
-      })) as string;
+      const hash = await sendMintTransaction({ provider, tx: txParams, ...retry });
+      setNote(null);
       await watch(hash);
     } catch (error) {
       console.error("zins mint failed", error);
@@ -292,8 +322,13 @@ export function MintPanel() {
       ? Math.max(0, Math.floor((maxNumber - mintedNumber) / limNumber))
       : null;
   const pct = indexed && maxNumber > 0 && Number.isFinite(mintedNumber) ? (mintedNumber / maxNumber) * 100 : null;
-  const pctLabel =
-    pct == null ? "Syncing" : pct > 0 && pct < 0.1 ? "<0.1%" : `${pct.toFixed(pct >= 10 ? 1 : 2)}%`;
+  const pctLabel = catchingUp
+    ? "Catching up"
+    : pct == null
+      ? "Syncing"
+      : pct > 0 && pct < 0.1
+        ? "<0.1%"
+        : `${pct.toFixed(pct >= 10 ? 1 : 2)}%`;
   const bar = pct == null ? 0 : Math.min(100, pct > 0 ? Math.max(pct, 0.6) : 0);
 
   return (
@@ -356,17 +391,29 @@ export function MintPanel() {
 
       <section className="mt-16 grid grid-cols-2 gap-3 md:grid-cols-4">
         <Stat label="Per mint" value="1K" />
-        <Stat label="Minted" value={indexed ? indexed.minted : "Syncing"} />
+        <Stat label="Minted" value={catchingUp ? "Catching up" : indexed ? indexed.minted : "Syncing"} />
         <Stat label="Holders" value={indexed ? indexed.holderCount.toLocaleString("en-US") : "Syncing"} />
-        <Stat label="Mints remaining" value={remaining == null ? "Syncing" : remaining.toLocaleString("en-US")} />
+        <Stat label="Mints remaining" value={catchingUp ? "Catching up" : remaining == null ? "Syncing" : remaining.toLocaleString("en-US")} />
       </section>
+      {catchingUp && indexed ? (
+        <p className="mt-3 text-sm text-white/50">
+          Catching up. {indexed.minted} zins indexed so far
+          {explorer?.indexing?.head != null
+            ? ` · through block ${(explorer.indexing.scannedThrough ?? explorer.indexing.startBlock).toLocaleString("en-US")} of ${explorer.indexing.head.toLocaleString("en-US")}`
+            : ""}
+          . This total is not final.
+        </p>
+      ) : null}
+      {!catchingUp && explorer?.indexing?.gapWarning ? (
+        <p className="mt-3 text-sm text-white/50">{explorer.indexing.gapWarning} Totals can be missing mints from that range.</p>
+      ) : null}
 
       <div className="mt-8">
         <div className="h-[3px] w-full bg-white/15" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct ?? 0} aria-label="Minted">
           <div className="h-[3px] bg-white" style={{ width: `${bar}%` }} />
         </div>
         <div className="mt-2 flex items-center justify-between text-xs text-white/45">
-          <span>{remaining == null ? "Syncing" : `${remaining.toLocaleString("en-US")} mints remaining`}</span>
+          <span>{catchingUp ? "Catching up" : remaining == null ? "Syncing" : `${remaining.toLocaleString("en-US")} mints remaining`}</span>
           <span>{pctLabel}</span>
         </div>
       </div>

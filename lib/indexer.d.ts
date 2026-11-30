@@ -68,6 +68,7 @@ export interface ExplorerPayload {
     head: number | null;
     scannedThrough: number | null;
     done: boolean;
+    catchingUp?: boolean;
     historySource?: "redis" | "checkpoint" | "memory";
     note?: string | null;
     gapWarning?: string | null;
@@ -90,3 +91,4 @@ export function scanToHead(
   config: ZinsConfig,
   options?: { maxBlocks?: number; budgetMs?: number },
 ): Promise<Record<string, unknown>>;
+export function ingestTransactionHash(config: ZinsConfig, hash: string): Promise<Record<string, unknown>>;

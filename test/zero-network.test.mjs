@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  RPC_BUSY_LATER,
   ZERO_CHAIN,
   buildWalletMintTx,
   bumpGas,
   discoverEthereum,
   ensureZero,
+  sendMintTransaction,
   walletMessage,
 } from "../lib/zero-network.mjs";
 
@@ -20,6 +22,10 @@ test("wallet errors that are plain objects keep their code and message", () => {
   assert.equal(walletMessage({ code: 4001, message: "User rejected the request." }), "You rejected the request in your wallet.");
   assert.match(walletMessage({ code: -32000, message: "err", data: { message: "execution reverted" } }), /execution reverted/);
   assert.equal(walletMessage({}), "The wallet could not send the transaction.");
+  assert.equal(
+    walletMessage({ code: -32603, message: "Internal JSON-RPC error" }),
+    RPC_BUSY_LATER,
+  );
 });
 
 test("Add Zero uses the public RPC and does not set a block explorer", () => {
@@ -143,6 +149,110 @@ test("mint params use the selected account, hex value, and estimate plus 20 perc
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test("estimateGas retries a busy RPC and then succeeds", async () => {
+  let estimates = 0;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (_url, init) => {
+    const body = JSON.parse(init.body);
+    if (body.method === "eth_estimateGas") {
+      estimates += 1;
+      if (estimates < 3) return json({ error: { code: -32603, message: "Internal JSON-RPC error" } });
+      return json({ result: "0x10" });
+    }
+    if (body.method === "eth_getBlockByNumber") return json({ result: { baseFeePerGas: "0x1" } });
+    throw new Error(`unexpected ${body.method}`);
+  };
+  try {
+    const tx = await buildWalletMintTx({
+      from: FROM,
+      to: "0x51cbfeff1290026425d001efb339e0ac95f949e2",
+      valueWei: "1000000000000000000",
+      data: DATA,
+      delays: [0, 0, 0],
+    });
+    assert.equal(estimates, 3);
+    assert.equal(tx.gas, bumpGas("0x10"));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("a mint send retries only before a hash exists and the nonce is unchanged", async () => {
+  const tx = {
+    from: FROM,
+    to: "0x51cbfeff1290026425d001efb339e0ac95f949e2",
+    value: "0xde0b6b3a7640000",
+    data: DATA,
+    gas: "0x10",
+  };
+  const hash = "0x" + "ab".repeat(32);
+  const retry = { attempts: 4, delays: [0, 0, 0] };
+
+  let sends = 0;
+  let nonce = 5;
+  const sameNonce = {
+    async request({ method }) {
+      if (method === "eth_getTransactionCount") return "0x" + nonce.toString(16);
+      if (method === "eth_sendTransaction") {
+        sends += 1;
+        if (sends === 1) throw { code: -32603, message: "Internal JSON-RPC error" };
+        return hash;
+      }
+      throw new Error(method);
+    },
+  };
+  assert.equal(await sendMintTransaction({ provider: sameNonce, tx, ...retry }), hash);
+  assert.equal(sends, 2);
+
+  sends = 0;
+  const firstHash = {
+    async request({ method }) {
+      if (method === "eth_getTransactionCount") return "0x5";
+      if (method === "eth_sendTransaction") {
+        sends += 1;
+        return hash;
+      }
+      throw new Error(method);
+    },
+  };
+  assert.equal(await sendMintTransaction({ provider: firstHash, tx, ...retry }), hash);
+  assert.equal(sends, 1);
+
+  sends = 0;
+  const moved = {
+    async request({ method }) {
+      if (method === "eth_getTransactionCount") return sends === 0 ? "0x5" : "0x6";
+      if (method === "eth_sendTransaction") {
+        sends += 1;
+        throw { code: -32603, message: "Internal JSON-RPC error" };
+      }
+      throw new Error(method);
+    },
+  };
+  await assert.rejects(
+    () => sendMintTransaction({ provider: moved, tx, ...retry }),
+    (error) => error.pendingMint === true,
+  );
+  assert.equal(sends, 1);
+
+  sends = 0;
+  const rejected = {
+    async request({ method }) {
+      if (method === "eth_getTransactionCount") return "0x5";
+      if (method === "eth_sendTransaction") {
+        sends += 1;
+        throw { code: 4001, message: "User rejected the request." };
+      }
+      throw new Error(method);
+    },
+  };
+  await assert.rejects(
+    () => sendMintTransaction({ provider: rejected, tx, ...retry }),
+    (error) => error.code === 4001,
+  );
+  assert.equal(sends, 1);
 });
 
 function json(body) {
