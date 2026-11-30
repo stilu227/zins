@@ -3,7 +3,8 @@ import { createServer } from "node:http";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { loadConfig } from "../lib/config.mjs";
-import { ingestTransactionHash, loadExplorer, loadStatus, resetIndexSession, scanToHead } from "../lib/indexer.mjs";
+import { eoaTransferCoversGas, ingestTransactionHash, intrinsicGas, loadExplorer, loadStatus, resetIndexSession, scanToHead } from "../lib/indexer.mjs";
+import { indexKeepaliveAuthorized } from "../lib/index-auth.mjs";
 import { DEFAULT_TREASURY, inscriptionCalldata, mintOp, utf8ToHex } from "../lib/protocol.mjs";
 import { createMemoryStore, indexStateKey } from "../lib/store.mjs";
 
@@ -99,6 +100,18 @@ test("checkpoint file is the verified deploy and mint", () => {
   const blocks = checkpoint.transactions.map((tx) => tx.blockNumber);
   const sorted = [...blocks].sort((a, b) => a - b);
   assert.deepEqual(blocks, sorted);
+  for (const hash of [
+    "0x2d650950dd70c14d39c07fe034c980310473ae4c173ecd8d83490cd50260f1ec",
+    "0xc3d830242157fc46e984fd8384eb9c9d03d5730c8d285ced86de413297fc3ae5",
+    "0xa76120accc02d9f09545ddb7504a717b4ab7b2fed94120b6c7d64afa4d93b3ec",
+    "0x29801069e042c23e94cd9389424b3592baa0a26175d4e0ee22742b9ada7617d4",
+    "0xdb391080c3586246053b3ef3581f005fe0d826314335e986308038f6d4d82ab5",
+    "0x273c4b9aaffbaf368d7a59c7503ea234402774aba9b41ade2568146f382f4d60",
+  ]) {
+    const tx = checkpoint.transactions.find((row) => row.hash === hash);
+    assert.ok(tx);
+    assert.equal(tx.from, "0x5cdb2a3f635369dac90106d8e2a31d1987d69d01");
+  }
 });
 
 test("redis config accepts the Vercel KV names and the Upstash names", () => {
@@ -424,6 +437,135 @@ test("a submitted hash is verified once and applied when its block is pruned", a
   } finally {
     rpc.server.close();
   }
+});
+
+test("intrinsic gas accepts a treasury EOA transfer and rejects a short gas limit", () => {
+  assert.equal(intrinsicGas(MINT_INPUT), 22184n);
+  const mint = {
+    to: DEFAULT_TREASURY,
+    value: "0xde0b6b3a7640000",
+    input: MINT_INPUT,
+    gas: "0x8000",
+  };
+  assert.equal(eoaTransferCoversGas(mint, { treasury: DEFAULT_TREASURY, recipientIsContract: false }), true);
+  assert.equal(
+    eoaTransferCoversGas({ ...mint, gas: "0x5208" }, { treasury: DEFAULT_TREASURY, recipientIsContract: false }),
+    false,
+  );
+  assert.equal(
+    eoaTransferCoversGas({ ...mint, to: bob }, { treasury: DEFAULT_TREASURY, recipientIsContract: false }),
+    false,
+  );
+  assert.equal(eoaTransferCoversGas(mint, { treasury: DEFAULT_TREASURY, recipientIsContract: true }), false);
+});
+
+test("a missing receipt still counts a treasury transfer that covers intrinsic gas", async () => {
+  const deployHash = "0x" + "11".repeat(32);
+  const mintHash = "0x" + "22".repeat(32);
+  const rpc = await listen(async (method, params) => {
+    if (method === "eth_chainId") return "0x80ea";
+    if (method === "eth_blockNumber") return "0x1";
+    if (method === "eth_getCode") return "0x";
+    if (method === "eth_getBlockByNumber") {
+      const n = Number(BigInt(params[0]));
+      if (n === 0) {
+        return {
+          number: params[0],
+          transactions: [
+            {
+              hash: deployHash,
+              from: DEPLOYER,
+              to: DEPLOYER,
+              value: "0x0",
+              input: inscriptionCalldata({ p: "lz-20", op: "deploy", tick: "zins", max: "21000000", lim: "1000", dec: "18" }),
+              blockNumber: "0x0",
+              transactionIndex: "0x0",
+              gas: "0x8000",
+            },
+          ],
+        };
+      }
+      return {
+        number: params[0],
+        transactions: [
+          {
+            hash: mintHash,
+            from: bob,
+            to: DEFAULT_TREASURY,
+            value: "0xde0b6b3a7640000",
+            input: MINT_INPUT,
+            blockNumber: "0x1",
+            transactionIndex: "0x0",
+            gas: "0x8000",
+          },
+        ],
+      };
+    }
+    if (method === "eth_getBlockReceipts") return null;
+    if (method === "eth_getTransactionReceipt") {
+      if (String(params[0]).toLowerCase() === deployHash) return { status: "0x1", transactionHash: deployHash };
+      return null;
+    }
+    throw new Error(`unexpected ${method}`);
+  });
+  try {
+    const explorer = await loadExplorer(
+      liveConfig(rpc.url, { START_BLOCK: "0", TREASURY_ADDRESS: DEFAULT_TREASURY }),
+    );
+    assert.equal(explorer.data.deployed, true);
+    assert.equal(explorer.data.mintCount, 1);
+    assert.ok(explorer.data.feed.some((event) => event.hash === mintHash && event.valid));
+  } finally {
+    rpc.server.close();
+  }
+});
+
+test("a null lookup after pruning does not drop a verified checkpoint mint", async () => {
+  const owner = "0xc48fab09844605221f6e628b085dfb9486b4a82755ddc6baa7789b3762868e3a";
+  assert.ok(checkpoint.transactions.some((tx) => tx.hash === owner));
+  const head = 40000;
+  const retained = 39990;
+  const rpc = await listen(async (method, params) => {
+    if (method === "eth_chainId") return "0x80ea";
+    if (method === "eth_blockNumber") return "0x" + head.toString(16);
+    if (method === "eth_getCode") return "0x";
+    if (method === "eth_getTransactionByHash") return null;
+    if (method === "eth_getTransactionReceipt") return null;
+    if (method === "eth_getBlockByNumber") {
+      const n = Number(BigInt(params[0]));
+      if (n < retained) {
+        throw new Error(`block ${n} was pruned; first retained block is ${retained} (genesis remains available)`);
+      }
+      return { number: params[0], transactions: [] };
+    }
+    if (method === "eth_getBlockReceipts") return [];
+    throw new Error(`unexpected ${method}`);
+  });
+  const config = liveConfig(rpc.url);
+  try {
+    const explorer = await loadExplorer(config);
+    const mints = checkpoint.transactions.filter((tx) => tx.input.includes('"op":"mint"'));
+    assert.equal(explorer.data.mintCount, mints.length);
+    assert.ok(explorer.data.feed.some((event) => event.hash === owner && event.valid));
+    const lookup = await ingestTransactionHash(config, owner);
+    assert.equal(lookup.ok, true);
+    assert.equal(lookup.duplicate, true);
+    assert.equal(lookup.mintCount, mints.length);
+    const again = await loadExplorer(config);
+    assert.equal(again.data.mintCount, mints.length);
+    assert.ok(again.data.feed.some((event) => event.hash === owner && event.valid));
+  } finally {
+    rpc.server.close();
+  }
+});
+
+test("the index keepalive accepts the pinger secret and leaves ordinary reads alone", () => {
+  const env = { CRON_SECRET: "vercel-secret", INDEX_CRON_SECRET: "ping-secret" };
+  assert.equal(indexKeepaliveAuthorized({ authorization: "Bearer vercel-secret" }, env), true);
+  assert.equal(indexKeepaliveAuthorized({ key: "ping-secret" }, env), true);
+  assert.equal(indexKeepaliveAuthorized({ authorization: "Bearer ping-secret" }, env), false);
+  assert.equal(indexKeepaliveAuthorized({}, env), false);
+  assert.equal(indexKeepaliveAuthorized({}, {}), true);
 });
 
 test("checkpoint mints inside a prune gap are applied in order", async () => {

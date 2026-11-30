@@ -57,7 +57,8 @@ npm run dev
 | `INDEX_BATCH` | Blocks pulled per explorer request. Default `24`. |
 | `KV_REST_API_URL` | Upstash Redis REST URL from the Vercel “Upstash for Redis” integration. `UPSTASH_REDIS_REST_URL` is accepted when the KV name is unset. |
 | `KV_REST_API_TOKEN` | Token for that database. `UPSTASH_REDIS_REST_TOKEN` is the alternate name. |
-| `CRON_SECRET` | If set, `GET` or `POST /api/index` requires `Authorization: Bearer <CRON_SECRET>`. Vercel sends this on scheduled runs. |
+| `CRON_SECRET` | If set, Vercel’s schedule must send `Authorization: Bearer <CRON_SECRET>` to `GET` or `POST /api/index`. Explorer and address reads never require it. |
+| `INDEX_CRON_SECRET` | Optional. An external pinger may call `/api/index?key=<INDEX_CRON_SECRET>` or send header `x-index-key`. That is the keepalive when the site is idle. It does not apply to `/api/explorer` or `/api/address`. |
 
 `ZERO_RPC_URL` stays on the server. Wallets add Zero through this site's `/api/rpc` proxy, which caches reads and stops calling the upstream while it is in backoff. Do not put a secret in the URL.
 
@@ -82,7 +83,7 @@ The app is a Next.js project. `vercel.json` selects the Next.js framework and te
 3. In the Vercel project, open **Storage → Create → Upstash for Redis** (Marketplace). Connect the database to this project so Production receives `KV_REST_API_URL` and `KV_REST_API_TOKEN`. Optionally set `CRON_SECRET` to a long random string; scheduled calls to `/api/index` then must send `Authorization: Bearer <CRON_SECRET>`.
 4. Deploy, then redeploy once after the Redis variables exist so the new deployment can read them. A healthy chain id `0x80ea` enables mint. The explorer starts from `lib/checkpoint.json` (deploy `0xf711d638…` at block 31402 and mint `0x2eb5dc17…` at block 31686) and continues from the first block the RPC still has. Visitors' wallets use `https://<your-domain>/api/rpc`, not the upstream URL.
 
-The public Zero RPC only keeps about the last 256 blocks, roughly 10 minutes. `vercel.json` registers a Vercel Schedule that `GET`s `/api/index` every 15 minutes. That is the shortest interval Hobby allows. On Pro the same entry can be `* * * * *`. The committed schedule stays at every 15 minutes so a Hobby deploy keeps the job. A 15 minute cron is longer than the prune window, so the schedule is only the backstop. Open pages call the same scanner on a short poll, and a mint from this site submits its hash for verification before the block ages out. An idle stretch with nobody loading the site can still drop mints that were not submitted here. Each call scans until the head or its time budget, whichever comes first.
+The public Zero RPC only keeps about the last 256 blocks, roughly 10 minutes. `vercel.json` registers a Vercel Schedule that `GET`s `/api/index` every 15 minutes. That is the shortest interval Hobby allows. On Pro the same entry can be `* * * * *`. The committed schedule stays at every 15 minutes so a Hobby deploy keeps the job. A 15 minute cron is longer than the prune window. Open pages call the same scanner on a short poll. To cover an idle site, set `INDEX_CRON_SECRET` and point a free pinger such as [cron-job.org](https://cron-job.org) at `https://<your-domain>/api/index?key=<INDEX_CRON_SECRET>` every minute (or send that secret in the `x-index-key` header). Do not link that URL from the site. `/api/explorer` and `/api/address` stay open. Each keepalive scans until the head or its time budget, whichever comes first.
 
 Optional variables, all with defaults in the code or unused when empty:
 
