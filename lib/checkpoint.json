@@ -1,0 +1,29 @@
+{
+  "chainId": 33002,
+  "scannedThrough": 31686,
+  "note": "Verified receipts with status 1. Scanning resumes at scannedThrough + 1.",
+  "transactions": [
+    {
+      "hash": "0xf711d638146ed523bad9b088f50b1303093755d522dcf61e732ec50fc1970c87",
+      "blockNumber": 31402,
+      "transactionIndex": 4,
+      "from": "0xe1c71091feb9550dd581ed4214c5d604d80e9b9c",
+      "to": "0xe1c71091feb9550dd581ed4214c5d604d80e9b9c",
+      "value": "0",
+      "input": "data:application/json,{\"p\":\"lz-20\",\"op\":\"deploy\",\"tick\":\"zins\",\"max\":\"21000000\",\"lim\":\"1000\",\"dec\":\"18\"}",
+      "status": "0x1",
+      "contract": false
+    },
+    {
+      "hash": "0x2eb5dc173299284d52ab5190c82c222c585cf29ea76bc2ce018c9096bef1b75a",
+      "blockNumber": 31686,
+      "transactionIndex": 22,
+      "from": "0xe1c71091feb9550dd581ed4214c5d604d80e9b9c",
+      "to": "0x51cbfeff1290026425d001efb339e0ac95f949e2",
+      "value": "1000000000000000000",
+      "input": "data:application/json,{\"p\":\"lz-20\",\"op\":\"mint\",\"tick\":\"zins\",\"amt\":\"1000\"}",
+      "status": "0x1",
+      "contract": false
+    }
+  ]
+}

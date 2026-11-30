@@ -45,7 +45,7 @@ export interface ExplorerData {
 }
 
 export interface ExplorerPayload {
-  mode: "demo" | "live" | "error";
+  mode: "demo" | "live" | "error" | "syncing";
   demo: boolean;
   message: string | null;
   detail: string | null;
@@ -68,6 +68,9 @@ export interface ExplorerPayload {
     head: number | null;
     scannedThrough: number | null;
     done: boolean;
+    historySource?: "redis" | "checkpoint" | "memory";
+    note?: string | null;
+    gapWarning?: string | null;
   } | null;
   data: ExplorerData | null;
   lookup?: {
@@ -83,3 +86,7 @@ export interface ExplorerPayload {
 export function loadStatus(config: ZinsConfig): Promise<ExplorerPayload>;
 export function loadExplorer(config: ZinsConfig): Promise<ExplorerPayload>;
 export function loadAddress(config: ZinsConfig, address: string): Promise<ExplorerPayload>;
+export function scanToHead(
+  config: ZinsConfig,
+  options?: { maxBlocks?: number; budgetMs?: number },
+): Promise<Record<string, unknown>>;

@@ -1,19 +1,14 @@
 "use client";
 
-import { FormEvent, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
+import { Logo } from "@/components/logo";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import type { ExplorerPayload, FeedRow } from "@/lib/types";
 import {
   buildMintTransaction,
-  buildTransferTransaction,
   CHAIN_ID,
   CHAIN_ID_HEX,
-  encodeInscription,
-  ENDPOINT_V2,
   formatDecimal,
-  formatZro,
-  mintOp,
-  normalizeAddress,
   toHexQuantity,
   ZINS,
 } from "@/lib/protocol.mjs";
@@ -37,6 +32,14 @@ interface StatusPayload {
   demo: boolean;
 }
 
+interface LookupBody extends ExplorerPayload {
+  lookup?: {
+    ok: boolean;
+    balance?: string;
+    events?: FeedRow[];
+  } | null;
+}
+
 interface EthereumProvider {
   request: (args: { method: string; params?: unknown[] }) => Promise<unknown>;
   on?: (event: string, handler: (...args: unknown[]) => void) => void;
@@ -44,10 +47,12 @@ interface EthereumProvider {
 }
 
 interface TxState {
-  kind: "mint" | "transfer";
   hash: string;
   state: "submitted" | "confirmed" | "reverted" | "pending";
 }
+
+const TAGLINE =
+  "The first memecoin on Zero. LZ-20 inscriptions on Zero Interop Zone (chain 33002). Fair mint. Fixed supply. No token contract.";
 
 function ethereum(): EthereumProvider | null {
   if (typeof window === "undefined") return null;
@@ -63,16 +68,21 @@ function walletMessage(error: unknown) {
   return "The wallet could not send the transaction.";
 }
 
+function realIndex(payload: ExplorerPayload | null) {
+  if (!payload || payload.demo || payload.mode !== "live" || !payload.data?.deployed) return null;
+  return payload.data;
+}
+
 export function MintPanel() {
   const [status, setStatus] = useState<StatusPayload | null>(null);
+  const [explorer, setExplorer] = useState<ExplorerPayload | null>(null);
   const [account, setAccount] = useState<string | null>(null);
   const [chainId, setChainId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   const [tx, setTx] = useState<TxState | null>(null);
-  const [recipient, setRecipient] = useState("");
-  const [amount, setAmount] = useState("");
-  const [indexedBalance, setIndexedBalance] = useState<string | null>(null);
+  const [balance, setBalance] = useState<string | null>(null);
+  const [mintCount, setMintCount] = useState<number | null>(null);
   const [balanceFor, setBalanceFor] = useState<string | null>(null);
 
   useEffect(() => {
@@ -99,12 +109,35 @@ export function MintPanel() {
             mintPriceLabel: "1 ZRO",
             mintAmount: "1000",
             explorerBaseUrl: "",
-            demo: true,
+            demo: false,
           });
         }
       });
     return () => {
       ignore = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    let stop = false;
+    let timer = 0;
+    async function tick() {
+      try {
+        const response = await fetch("/api/explorer", { cache: "no-store" });
+        const body = (await response.json()) as ExplorerPayload;
+        if (stop) return;
+        setExplorer(body);
+        const wait = body.mode === "syncing" || (body.indexing && !body.indexing.done) ? 5000 : 15000;
+        timer = window.setTimeout(tick, wait);
+      } catch {
+        if (stop) return;
+        timer = window.setTimeout(tick, 8000);
+      }
+    }
+    tick();
+    return () => {
+      stop = true;
+      window.clearTimeout(timer);
     };
   }, []);
 
@@ -127,33 +160,41 @@ export function MintPanel() {
   useEffect(() => {
     if (!account) return;
     let ignore = false;
-    fetch(`/api/address?address=${account}`)
+    fetch(`/api/address?address=${account}`, { cache: "no-store" })
       .then((response) => response.json())
-      .then((body) => {
+      .then((body: LookupBody) => {
         if (ignore) return;
         setBalanceFor(account);
-        setIndexedBalance(body.lookup?.ok ? body.lookup.balance : null);
+        if (body.demo || body.mode === "syncing" || !body.lookup?.ok) {
+          setBalance(null);
+          setMintCount(null);
+          return;
+        }
+        const events = body.lookup.events || [];
+        setBalance(body.lookup.balance ?? "0");
+        setMintCount(events.filter((event) => event.op === "mint" && event.valid && event.from === account).length);
       })
       .catch(() => {
         if (ignore) return;
         setBalanceFor(account);
-        setIndexedBalance(null);
+        setBalance(null);
+        setMintCount(null);
       });
     return () => {
       ignore = true;
     };
-  }, [account, tx?.state]);
-
-  const shownBalance = account && balanceFor === account ? indexedBalance : null;
+  }, [account, tx?.state, explorer?.indexing?.scannedThrough]);
 
   const onZero = chainId === CHAIN_ID_HEX;
-  const priceLabel = status ? formatZro(status.mintPriceWei) : "1 ZRO";
-  const mintLabel = `Mint ${formatDecimal(status?.mintAmount || ZINS.lim)} zins for ${priceLabel}`;
-  const inscription = encodeInscription(mintOp(ZINS.tick, status?.mintAmount || ZINS.lim));
+  const mintAmountLabel = formatDecimal(status?.mintAmount || ZINS.lim);
   const walletRpc =
     status?.walletRpcPath && typeof window !== "undefined" ? `${window.location.origin}${status.walletRpcPath}` : "";
   const canMint = Boolean(status?.reachable && status.chainIdOk && status.treasuryConfigured && account && onZero && !busy);
-  const canTransfer = Boolean(status?.reachable && status.chainIdOk && account && onZero && !busy);
+  const indexed = realIndex(explorer);
+  const liveMints = (indexed?.feed || []).filter((row) => row.op === "mint" && row.valid);
+  const accountReady = account && balanceFor === account;
+  const shownBalance = accountReady ? balance : null;
+  const shownMints = accountReady ? mintCount : null;
 
   async function connect() {
     const provider = ethereum();
@@ -169,6 +210,22 @@ export function MintPanel() {
       setChainId(id.toLowerCase());
     } catch (error) {
       setNote(walletMessage(error));
+    }
+  }
+
+  async function disconnect() {
+    const provider = ethereum();
+    setAccount(null);
+    setBalance(null);
+    setMintCount(null);
+    setBalanceFor(null);
+    try {
+      await provider?.request({
+        method: "wallet_revokePermissions",
+        params: [{ eth_accounts: {} }],
+      });
+    } catch {
+      // Clearing the session is enough when the wallet keeps the connection.
     }
   }
 
@@ -211,9 +268,9 @@ export function MintPanel() {
     }
   }
 
-  async function watch(hash: string, kind: TxState["kind"]) {
+  async function watch(hash: string) {
     const provider = ethereum();
-    setTx({ kind, hash, state: "submitted" });
+    setTx({ hash, state: "submitted" });
     if (!provider) return;
     for (let attempt = 0; attempt < 45; attempt++) {
       await new Promise((resolve) => setTimeout(resolve, 2000));
@@ -223,10 +280,10 @@ export function MintPanel() {
       })) as { status?: string } | null;
       if (!receipt) continue;
       const ok = receipt.status === "0x1" || receipt.status === "1";
-      setTx({ kind, hash, state: ok ? "confirmed" : "reverted" });
+      setTx({ hash, state: ok ? "confirmed" : "reverted" });
       return;
     }
-    setTx({ kind, hash, state: "pending" });
+    setTx({ hash, state: "pending" });
   }
 
   async function mint() {
@@ -252,43 +309,7 @@ export function MintPanel() {
           },
         ],
       })) as string;
-      await watch(hash, "mint");
-    } catch (error) {
-      setNote(walletMessage(error));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function transfer(event: FormEvent) {
-    event.preventDefault();
-    const provider = ethereum();
-    if (!provider || !account) return;
-    const to = normalizeAddress(recipient);
-    if (!to) {
-      setNote("Enter a recipient address, 0x and 40 hex characters.");
-      return;
-    }
-    if (!/^(0|[1-9]\d*)(\.\d+)?$/.test(amount) || Number(amount) <= 0) {
-      setNote("Enter an amount greater than zero.");
-      return;
-    }
-    setBusy(true);
-    setNote(null);
-    try {
-      const built = buildTransferTransaction({ tick: ZINS.tick, amt: amount, from: account, to });
-      const hash = (await provider.request({
-        method: "eth_sendTransaction",
-        params: [
-          {
-            from: account,
-            to: built.to,
-            value: "0x0",
-            data: built.data,
-          },
-        ],
-      })) as string;
-      await watch(hash, "transfer");
+      await watch(hash);
     } catch (error) {
       setNote(walletMessage(error));
     } finally {
@@ -297,138 +318,152 @@ export function MintPanel() {
   }
 
   const link = tx && status ? txUrl(status.explorerBaseUrl, tx.hash) : "";
+  const mintedNumber = indexed ? Number(indexed.mintedRaw) : NaN;
+  const maxNumber = indexed ? Number(indexed.max) : NaN;
+  const limNumber = indexed ? Number(indexed.lim) : Number(ZINS.lim);
+  const remaining =
+    indexed && Number.isFinite(mintedNumber) && Number.isFinite(maxNumber) && limNumber > 0
+      ? Math.max(0, Math.floor((maxNumber - mintedNumber) / limNumber))
+      : null;
+  const pct = indexed && maxNumber > 0 && Number.isFinite(mintedNumber) ? (mintedNumber / maxNumber) * 100 : null;
+  const pctLabel =
+    pct == null ? "Syncing" : pct > 0 && pct < 0.1 ? "<0.1%" : `${pct.toFixed(pct >= 10 ? 1 : 2)}%`;
+  const bar = pct == null ? 0 : Math.min(100, pct > 0 ? Math.max(pct, 0.6) : 0);
 
   return (
     <div>
-      <div className="grid items-start gap-14 lg:grid-cols-[minmax(0,1fr)_340px]">
-        <section>
-          <p className="text-[11px] uppercase tracking-[0.2em] text-white/45">LZ-20 on Zero</p>
-          <h1 className="mt-4 text-5xl font-medium tracking-[-0.045em] md:text-6xl">Mint</h1>
-          <p className="mt-6 max-w-xl text-lg leading-8 text-white/60">
-            The first ticker on LZ-20. A mint inscribes 1,000 zins and pays the treasury in ZRO. Balances live in the
-            indexer, on chain id {CHAIN_ID}.
-          </p>
-
-          <dl className="mt-10 grid max-w-xl grid-cols-2 gap-8 border-t border-white/15 pt-8">
-            <div>
-              <dt className="text-[11px] uppercase tracking-[0.18em] text-white/45">You receive</dt>
-              <dd className="mt-2 text-3xl tracking-[-0.04em]">1,000 zins</dd>
-            </div>
-            <div>
-              <dt className="text-[11px] uppercase tracking-[0.18em] text-white/45">You send</dt>
-              <dd className="mt-2 text-3xl tracking-[-0.04em]">{priceLabel}</dd>
-            </div>
-          </dl>
-
-          {!status ? <p className="mt-8 text-sm text-white/50">Checking Zero…</p> : null}
-          {status?.message ? (
-            <div className="mt-8 max-w-xl border border-white/20 px-5 py-4">
-              {status.phase === "soon" ? (
-                <p className="text-[11px] uppercase tracking-[0.18em] text-white/45">Coming soon</p>
-              ) : null}
-              <p className={`${status.phase === "soon" ? "mt-2" : ""} text-base text-white`}>{status.message}</p>
-              {status.detail ? <p className="mt-2 text-sm leading-6 text-white/50">{status.detail}</p> : null}
-            </div>
-          ) : null}
-
-          <div className="mt-8 flex max-w-xl flex-col gap-3">
+      <section className="grid items-center gap-10 lg:grid-cols-[minmax(0,1fr)_360px] lg:gap-16">
+        <div>
+          <div className="flex items-center gap-4">
+            <Logo className="h-16 w-16 md:h-20 md:w-20" />
+            <h1 className="text-5xl font-semibold tracking-[-0.045em] md:text-6xl">zins</h1>
+          </div>
+          <p className="mt-6 max-w-xl text-[15px] leading-7 text-white/60">{TAGLINE}</p>
+          <div className="mt-8 flex flex-wrap items-center gap-3">
             {account ? (
-              <p className="font-mono text-sm text-white/70">{account}</p>
+              <>
+                <p className="border border-white/20 px-4 py-2 font-mono text-sm text-white/80">{shortAddr(account)}</p>
+                {onZero ? null : (
+                  <Button type="button" variant="outline" onClick={switchChain} disabled={busy || !walletRpc}>
+                    Add Zero
+                  </Button>
+                )}
+                <Button type="button" variant="outline" onClick={disconnect}>
+                  Disconnect
+                </Button>
+              </>
             ) : (
-              <Button type="button" size="lg" onClick={connect} disabled={busy}>
+              <Button type="button" onClick={connect} disabled={busy}>
                 Connect wallet
               </Button>
             )}
-            {account && !onZero ? (
-              <Button type="button" size="lg" variant="outline" onClick={switchChain} disabled={busy || !walletRpc}>
-                Add Zero
-              </Button>
-            ) : null}
-            <Button type="button" size="lg" onClick={mint} disabled={!canMint}>
-              {mintLabel}
-            </Button>
-            {account && onZero ? (
-              <p className="text-sm text-white/45">Wallet is on Zero · {CHAIN_ID}</p>
-            ) : null}
-            {!status?.treasuryConfigured ? (
-              <p className="text-sm text-white/50">Set TREASURY_ADDRESS before minting. The price stays visible either way.</p>
-            ) : null}
           </div>
+          {account && onZero ? <p className="mt-3 text-sm text-white/40">Wallet is on Zero · {CHAIN_ID}</p> : null}
+          {status?.message ? <p className="mt-4 max-w-xl text-sm text-white/50">{status.message}</p> : null}
+          {note ? <p className="mt-3 max-w-xl text-sm text-white/70">{note}</p> : null}
+        </div>
 
-          {note ? <p className="mt-4 max-w-xl text-sm text-white/70">{note}</p> : null}
+        <aside className="border border-white/15 bg-background p-6 md:p-7">
+          <p className="text-center text-3xl font-medium tracking-[-0.04em]">{mintAmountLabel} zins</p>
+          <Button type="button" size="lg" className="mt-6 w-full" onClick={mint} disabled={!canMint}>
+            Mint {mintAmountLabel} zins
+          </Button>
+          {account ? (
+            <div className="mt-5 space-y-1 text-center text-sm text-white/55">
+              <p>Your balance: {shownBalance == null ? "Syncing" : `${shownBalance} zins`}</p>
+              <p>Your mints: {shownMints == null ? "Syncing" : shownMints.toLocaleString("en-US")}</p>
+            </div>
+          ) : null}
           {tx ? (
-            <div className="mt-6 max-w-xl border border-white/15 p-4">
-              <p className="text-[11px] uppercase tracking-[0.18em] text-white/45">
-                {tx.kind} · {tx.state}
-              </p>
+            <div className="mt-4 text-center text-xs text-white/50">
+              <p className="uppercase tracking-[0.14em]">Mint · {tx.state}</p>
               {link ? (
-                <a href={link} className="mt-2 block break-all font-mono text-sm text-white hover:underline" target="_blank" rel="noreferrer">
-                  {tx.hash}
+                <a href={link} className="mt-1 block break-all font-mono text-white/70 hover:underline" target="_blank" rel="noreferrer">
+                  {shortAddr(tx.hash)}
                 </a>
               ) : (
-                <p className="mt-2 break-all font-mono text-sm">{tx.hash}</p>
+                <p className="mt-1 break-all font-mono">{shortAddr(tx.hash)}</p>
               )}
             </div>
           ) : null}
-        </section>
-
-        <aside className="border border-white/15 p-6 md:p-7">
-          <h2 className="text-[11px] uppercase tracking-[0.18em] text-white/45">Before you sign</h2>
-          <p className="mt-4 text-sm leading-6 text-white/70">
-            Signing sends exactly {priceLabel} to the treasury and writes this inscription. Gas is extra. The key stays
-            in the wallet.
-          </p>
-          <dl className="mt-6 space-y-5 text-sm">
-            <div>
-              <dt className="text-[11px] uppercase tracking-[0.16em] text-white/40">Price</dt>
-              <dd className="mt-1">{priceLabel}</dd>
-              <dd className="mt-1 break-all font-mono text-xs text-white/45">{status?.mintPriceWei || "1000000000000000000"} wei</dd>
-            </div>
-            <div>
-              <dt className="text-[11px] uppercase tracking-[0.16em] text-white/40">Treasury</dt>
-              <dd className="mt-1 break-all font-mono text-sm leading-5 text-white">
-                {status?.treasury || "Not set"}
-              </dd>
-            </div>
-            <div>
-              <dt className="text-[11px] uppercase tracking-[0.16em] text-white/40">Inscription</dt>
-              <dd className="mt-1 break-all font-mono text-xs leading-5 text-white/80">{inscription}</dd>
-            </div>
-            <div>
-              <dt className="text-[11px] uppercase tracking-[0.16em] text-white/40">Network</dt>
-              <dd className="mt-1 text-white/70">
-                Zero · chain {CHAIN_ID} · endpoint {shortAddr(ENDPOINT_V2)}
-              </dd>
-            </div>
-          </dl>
         </aside>
+      </section>
+
+      <section className="mt-16 grid grid-cols-2 gap-3 md:grid-cols-4">
+        <Stat label="Per mint" value="1K" />
+        <Stat label="Minted" value={indexed ? indexed.minted : "Syncing"} />
+        <Stat label="Holders" value={indexed ? indexed.holderCount.toLocaleString("en-US") : "Syncing"} />
+        <Stat label="Mints remaining" value={remaining == null ? "Syncing" : remaining.toLocaleString("en-US")} />
+      </section>
+
+      <div className="mt-8">
+        <div className="h-[3px] w-full bg-white/15" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct ?? 0} aria-label="Minted">
+          <div className="h-[3px] bg-white" style={{ width: `${bar}%` }} />
+        </div>
+        <div className="mt-2 flex items-center justify-between text-xs text-white/45">
+          <span>{remaining == null ? "Syncing" : `${remaining.toLocaleString("en-US")} mints remaining`}</span>
+          <span>{pctLabel}</span>
+        </div>
       </div>
 
-      <section className="mt-20 max-w-xl border-t border-white/15 pt-12">
-        <h2 className="text-3xl font-medium tracking-[-0.04em]">Transfer</h2>
-        <p className="mt-4 text-sm leading-6 text-white/55">
-          A transfer is a 0 ZRO transaction back to your own address. The recipient and the amount sit in the
-          inscription. Deploy uses the same shape.
-        </p>
-        {account && shownBalance != null ? (
-          <p className="mt-4 text-sm text-white/70">
-            Indexed balance{status?.demo ? " in the demo dataset" : ""}: {shownBalance} zins
-          </p>
-        ) : null}
-        <form onSubmit={transfer} className="mt-6 space-y-4">
-          <label className="block text-sm">
-            <span className="mb-2 block text-[11px] uppercase tracking-[0.16em] text-white/45">Recipient</span>
-            <Input value={recipient} onChange={(event) => setRecipient(event.target.value)} placeholder="0x" spellCheck={false} />
-          </label>
-          <label className="block text-sm">
-            <span className="mb-2 block text-[11px] uppercase tracking-[0.16em] text-white/45">Amount</span>
-            <Input value={amount} onChange={(event) => setAmount(event.target.value)} placeholder="100" inputMode="decimal" />
-          </label>
-          <Button type="submit" variant="outline" disabled={!canTransfer}>
-            Transfer
-          </Button>
-        </form>
+      <dl className="mt-10 grid gap-x-16 sm:grid-cols-2">
+        <Detail label="Name" value="zins" />
+        <Detail label="Standard" value="LZ-20" />
+        <Detail label="Max supply" value="21,000,000" />
+        <Detail label="Chain" value={`Zero ${CHAIN_ID}`} />
+        <Detail label="Team allocation" value="0%" />
+      </dl>
+
+      <section className="mt-12">
+        <h2 className="flex items-center gap-2 text-sm text-white/80">
+          <span className="h-1.5 w-1.5 rounded-full bg-white" aria-hidden="true" />
+          Live mints
+        </h2>
+        <div className="mt-4 max-h-64 overflow-auto border border-white/15 bg-background">
+          {!indexed ? (
+            <p className="px-4 py-4 text-sm text-white/50">Syncing</p>
+          ) : liveMints.length === 0 ? (
+            <p className="px-4 py-4 text-sm text-white/50">No mints in the indexed range.</p>
+          ) : (
+            <ul>
+              {liveMints.map((row) => {
+                const href = txUrl(explorer?.explorerBaseUrl || "", row.hash);
+                return (
+                  <li key={row.hash} className="grid grid-cols-[1fr_auto_auto] items-center gap-4 border-b border-white/10 px-4 py-3 text-sm last:border-b-0">
+                    {href ? (
+                      <a href={href} className="font-mono text-white/80 hover:underline" target="_blank" rel="noreferrer">
+                        {shortAddr(row.from)}
+                      </a>
+                    ) : (
+                      <span className="font-mono text-white/80">{shortAddr(row.from)}</span>
+                    )}
+                    <span className="tabular-nums text-white">+{formatDecimal(row.amount)} zins</span>
+                    <span className="text-xs text-white/40">block {row.blockNumber.toLocaleString("en-US")}</span>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
       </section>
+    </div>
+  );
+}
+
+function Stat({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="border border-white/15 bg-background px-3 py-6 text-center">
+      <p className="text-[11px] uppercase tracking-[0.16em] text-white/40">{label}</p>
+      <p className="mt-3 text-2xl font-medium tracking-[-0.03em] tabular-nums">{value}</p>
+    </div>
+  );
+}
+
+function Detail({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="flex items-baseline justify-between gap-6 border-b border-white/10 py-3 text-sm">
+      <dt className="text-white/45">{label}</dt>
+      <dd className="text-right text-white">{value}</dd>
     </div>
   );
 }

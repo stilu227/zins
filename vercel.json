@@ -1,5 +1,12 @@
 {
   "framework": "nextjs",
+  "schedules": {
+    "index": {
+      "schedule": "*/15 * * * *",
+      "path": "/api/index",
+      "requestMethod": "GET"
+    }
+  },
   "headers": [
     {
       "source": "/api/(.*)",

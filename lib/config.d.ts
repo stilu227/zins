@@ -6,6 +6,9 @@ export interface ZinsConfig {
   treasuryConfigured: boolean;
   mintPriceWei: string;
   batch: number;
+  redisUrl: string;
+  redisToken: string;
+  demo: boolean;
   chainId: number;
   endpoint: string;
 }

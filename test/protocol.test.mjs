@@ -470,24 +470,34 @@ test("RPC chain id check and a paid mint scan", async () => {
   }
 });
 
-test("unset RPC keeps mint closed and the explorer on demo data", async () => {
+test("unset RPC keeps mint closed and does not invent explorer data", async () => {
   const config = loadConfig({});
   assert.equal(config.rpcUrl, "");
+  assert.equal(config.demo, false);
   assert.equal(config.mintPriceWei, "1000000000000000000");
   assert.equal(config.treasury, DEFAULT_TREASURY);
   const status = await loadStatus(config);
   assert.equal(status.message, MINT_SOON);
   assert.equal(status.phase, "soon");
   assert.equal(status.reachable, false);
+  assert.equal(status.demo, false);
   assert.equal(status.rpcUrl, "");
   assert.equal(status.walletRpcPath, "");
   const explorer = await loadExplorer(config);
-  assert.equal(explorer.demo, true);
-  assert.equal(explorer.message, null);
-  assert.equal(explorer.data.mintedRaw, "2149000");
+  assert.equal(explorer.demo, false);
+  assert.equal(explorer.mode, "syncing");
+  assert.equal(explorer.message, "Syncing");
+  assert.equal(explorer.data.mintedRaw, "0");
+  assert.equal(explorer.data.holderCount, 0);
+  assert.equal(JSON.stringify(explorer).includes("2149000"), false);
+
+  const demo = await loadExplorer(loadConfig({ ZINS_DEMO: "1" }));
+  assert.equal(demo.demo, true);
+  assert.equal(demo.mode, "demo");
+  assert.equal(demo.data.mintedRaw, "2149000");
 });
 
-test("429 backs off and the explorer stays on demo data", async () => {
+test("429 backs off and the explorer does not fall back to demo data", async () => {
   let hits = 0;
   const server = createServer((req, res) => {
     hits += 1;
@@ -507,9 +517,12 @@ test("429 backs off and the explorer stays on demo data", async () => {
     assert.equal(second.message, RPC_BUSY);
     assert.equal(hits, afterFirst);
     const explorer = await loadExplorer(config);
-    assert.equal(explorer.demo, true);
-    assert.equal(explorer.message, RPC_BUSY);
-    assert.equal(explorer.data.mintedRaw, "2149000");
+    assert.equal(explorer.demo, false);
+    assert.equal(explorer.mode, "syncing");
+    assert.equal(explorer.message, "Syncing");
+    assert.equal(explorer.data.mintedRaw, "0");
+    assert.equal(explorer.data.holderCount, 0);
+    assert.equal(JSON.stringify(explorer).includes("2149000"), false);
     assert.equal(hits, afterFirst);
   } finally {
     server.close();

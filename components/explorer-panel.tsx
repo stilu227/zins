@@ -18,7 +18,8 @@ function HashLink({ base, hash }: { base: string; hash: string }) {
   );
 }
 
-function FeedTable({ rows, base }: { rows: FeedRow[]; base: string }) {
+function FeedTable({ rows, base, treasury }: { rows: FeedRow[]; base: string; treasury?: string | null }) {
+  const hiddenRecipient = (treasury || "").toLowerCase();
   if (rows.length === 0) {
     return <p className="text-sm text-white/50">No inscriptions in this view.</p>;
   }
@@ -39,7 +40,7 @@ function FeedTable({ rows, base }: { rows: FeedRow[]; base: string }) {
             <tr key={row.hash + row.op + row.direction} className="border-t border-white/10 align-top">
               <td className="py-3 pr-4">
                 <div>{row.direction ? `${row.op} ${row.direction}` : row.op}</div>
-                {row.recipient ? (
+                {row.recipient && row.recipient.toLowerCase() !== hiddenRecipient ? (
                   <div className="mt-1 font-mono text-[11px] text-white/40">to {shortAddr(row.recipient)}</div>
                 ) : null}
               </td>
@@ -141,6 +142,19 @@ export function ExplorerPanel() {
 
   if (!payload) return null;
 
+  if (payload.mode === "syncing") {
+    return (
+      <div>
+        <PageTitle demo={false} />
+        <div className="mt-10 max-w-xl border border-white/20 px-5 py-4">
+          <p className="text-[11px] uppercase tracking-[0.18em] text-white/45">Syncing</p>
+          <p className="mt-2 text-base">{payload.message || "Syncing"}</p>
+          {payload.detail ? <p className="mt-2 text-sm leading-6 text-white/50">{payload.detail}</p> : null}
+        </div>
+      </div>
+    );
+  }
+
   if (payload.mode === "error" || !payload.data) {
     return (
       <div>
@@ -160,13 +174,17 @@ export function ExplorerPanel() {
     <div>
       <PageTitle demo={payload.demo} />
       {payload.message ? <p className="mt-4 max-w-xl text-sm text-white/80">{payload.message}</p> : null}
-      {payload.demo ? (
+      {payload.detail ? (
         <p className={`${payload.message ? "mt-2" : "mt-4"} max-w-xl text-sm leading-6 text-white/50`}>{payload.detail}</p>
       ) : null}
-      {payload.indexing && !payload.indexing.done ? (
+      {payload.indexing && !payload.indexing.done && payload.indexing.head != null ? (
         <p className="mt-4 text-sm text-white/50">
           Indexed through block {payload.indexing.scannedThrough ?? payload.indexing.startBlock} of {payload.indexing.head}
         </p>
+      ) : null}
+      {payload.indexing?.note ? <p className="mt-2 max-w-xl text-sm leading-6 text-white/50">{payload.indexing.note}</p> : null}
+      {payload.indexing?.gapWarning ? (
+        <p className="mt-2 max-w-xl text-sm leading-6 text-white/50">{payload.indexing.gapWarning}</p>
       ) : null}
 
       <div className="mt-12">
@@ -225,7 +243,7 @@ export function ExplorerPanel() {
                 {lookup.balance} zins <span className="text-base text-white/45">{lookup.pct}%</span>
               </p>
               <div className="mt-6">
-                <FeedTable rows={lookup.events || []} base={payload.explorerBaseUrl} />
+                <FeedTable rows={lookup.events || []} base={payload.explorerBaseUrl} treasury={payload.treasury} />
               </div>
             </>
           ) : (
@@ -274,7 +292,7 @@ export function ExplorerPanel() {
           <section>
             <h2 className="text-[11px] uppercase tracking-[0.18em] text-white/40">Recent inscriptions</h2>
             <div className="mt-4">
-              <FeedTable rows={data.feed} base={payload.explorerBaseUrl} />
+              <FeedTable rows={data.feed} base={payload.explorerBaseUrl} treasury={payload.treasury} />
             </div>
           </section>
         </div>
